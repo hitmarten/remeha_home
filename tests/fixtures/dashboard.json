@@ -1,0 +1,24 @@
+{
+  "appliances": [
+    {
+      "applianceId": "test-appliance",
+      "houseName": "Test Home",
+      "climateZones": [
+        {
+          "climateZoneId": "test-climate-zone",
+          "name": "Test Climate Zone",
+          "roomTemperature": 19.5,
+          "setPoint": 20.0,
+          "zoneMode": "Scheduling"
+        }
+      ],
+      "hotWaterZones": [
+        {
+          "hotWaterZoneId": "test-hot-water-zone",
+          "name": "Test Hot Water Zone",
+          "dhwTemperature": 51.0
+        }
+      ]
+    }
+  ]
+}

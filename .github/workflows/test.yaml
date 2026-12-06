@@ -1,0 +1,27 @@
+name: "Tests"
+
+on:
+  push:
+    branches:
+      - "main"
+  pull_request:
+
+jobs:
+  unit-tests:
+    name: "Offline integration tests"
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: "Checkout the repository"
+        uses: "actions/checkout@v4.1.0"
+
+      - name: "Set up Python"
+        uses: "actions/setup-python@v4.7.1"
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: "Install requirements"
+        run: scripts/setup
+
+      - name: "Run tests"
+        run: python3 -m unittest discover -s tests -v
