@@ -1,0 +1,12 @@
+{
+  "applianceName": "Test Heat Pump",
+  "internetConnectedGateways": [
+    {
+      "applianceId": "test-appliance",
+      "name": "Test Gateway",
+      "hardwareVersion": "1.0",
+      "softwareVersion": "2.0"
+    }
+  ],
+  "peripherals": []
+}

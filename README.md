@@ -56,3 +56,26 @@ If you previously installed this fork manually in `custom_components/remeha_home
 
 ## API documentation
 For information on the Remeha Home API see [API documentation](documentation/api.md).
+
+## Development
+
+From the repository root, create a Python 3.12 virtual environment and install the development dependencies. If you use Ubuntu 24.04's system Python, install `python3.12-venv` first.
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+scripts/setup
+```
+
+Run the same lint and test commands used in CI.
+
+```sh
+scripts/lint
+python3 -m unittest discover -s tests -v
+```
+
+The tests use mocked API responses and run without a Remeha account or thermostat. To apply Ruff's automatic fixes, run `scripts/lint --fix`.
+
+For manual Home Assistant testing, run `scripts/develop` and open `http://localhost:8123`. This instance uses the repository's `config/` directory.
+
+See [AGENTS.md](AGENTS.md) for a map of the integration and guidance on test fixtures.
