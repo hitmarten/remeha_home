@@ -1,7 +1,7 @@
 {
   "appliances": [
     {
-      "applianceId": "99576c63-0ab9-4657-83b0-8798091a7792",
+      "applianceId": "00000000-0000-4000-8000-000000000001",
       "applianceOnline": true,
       "applianceConnectionStatus": "Connected",
       "applianceType": "HeatPump",
@@ -44,8 +44,8 @@
       "isActive": true,
       "hotWaterZones": [
         {
-          "hotWaterZoneId": "3f93701f-98ab-4978-5f1f-08dd1f65c387",
-          "applianceId": "99576c63-0ab9-4657-83b0-8798091a7792",
+          "hotWaterZoneId": "00000000-0000-4000-8000-000000000003",
+          "applianceId": "00000000-0000-4000-8000-000000000001",
           "name": "DHW",
           "zoneType": "DHW",
           "dhwZoneMode": "Scheduling",
@@ -73,8 +73,8 @@
       ],
       "climateZones": [
         {
-          "climateZoneId": "f616f057-1db6-4673-f193-08dd1f65e4dc",
-          "applianceId": "99576c63-0ab9-4657-83b0-8798091a7792",
+          "climateZoneId": "00000000-0000-4000-8000-000000000002",
+          "applianceId": "00000000-0000-4000-8000-000000000001",
           "name": "Woonkamer",
           "zoneIcon": 0,
           "zoneType": "CH",

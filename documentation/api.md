@@ -9,7 +9,7 @@ This token can be obtained by authenticating with BDR B2C OAuth2 API.
 All API requests should have the following two headers:
 ```
 Authorization: Bearer <token>
-Ocp-Apim-Subscription-Key: df605c5470d846fc91e848b1cc653ddf
+Ocp-Apim-Subscription-Key: <subscription key>
 ```
 
 Each of the following sections gives an example of the output for the different endpoints.
@@ -240,3 +240,11 @@ See `daily` for the response format.
 ## GET `/appliances/{appliance_id}/energyconsumption/yearly`
 Get the yearly energy consumption of the appliance.
 See `daily` for the response format.
+
+## Live API verification
+
+At commit `dcc63b2`, the integration signed in through Remeha Home OAuth and made read-only device requests. The dashboard, appliance technical details, and daily energy endpoints all returned HTTP 200. The coordinator processed one appliance, one climate zone, one hot-water zone, and one daily energy record.
+
+For the system tested, the API returned `null` for `dhwTemperature` and one producer's `seasonalEfficiency`. The technical response omitted `applianceId` from the gateway object. The coordinator reads the appliance ID from the dashboard.
+
+The temporary Python 3.12 environment paired `aiodns==3.2.0` with `pycares==5.2.1`, which failed during DNS resolution. Using `pycares==4.11.0` in the verification environment restored DNS and allowed the check to complete.
