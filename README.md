@@ -41,7 +41,9 @@ Click the button or follow the instructions.
 ### Install manually
 
 1. Install this platform by creating a `custom_components` folder in the same folder as your configuration.yaml, if it doesn't already exist.
-2. Create another folder `remeha_home` in the `custom_components` folder. Copy all files from `custom_components/remeha_home` into the `remeha_home` folder.
+2. Copy the `custom_components/remeha_home_hitmarten` folder from this repository into your Home Assistant `custom_components` folder.
+
+If you previously installed this fork manually in `custom_components/remeha_home`, rename that folder to `remeha_home_hitmarten` before updating. Restart Home Assistant after copying the files.
 
 ## Setup
 1. In Home Assitant click on `Configuration`

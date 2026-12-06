@@ -12,9 +12,9 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
-from custom_components.remeha_home.api import RemehaHomeAPI
-from custom_components.remeha_home.const import DOMAIN
-from custom_components.remeha_home.coordinator import RemehaHomeUpdateCoordinator
+from custom_components.remeha_home_hitmarten.api import RemehaHomeAPI
+from custom_components.remeha_home_hitmarten.const import DOMAIN
+from custom_components.remeha_home_hitmarten.coordinator import RemehaHomeUpdateCoordinator
 
 FIXTURES = Path(__file__).with_name("fixtures")
 
@@ -80,7 +80,7 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
             request, (), status=401
         )
 
-        with self.assertLogs("custom_components.remeha_home.coordinator", level="ERROR"):
+        with self.assertLogs(RemehaHomeUpdateCoordinator.__module__, level="ERROR"):
             await self.coordinator.async_refresh()
 
         self.assertFalse(self.coordinator.last_update_success)
