@@ -5,9 +5,9 @@ from unittest.mock import create_autospec
 
 from homeassistant.const import ATTR_TEMPERATURE
 
-from custom_components.remeha_home.api import RemehaHomeAPI
-from custom_components.remeha_home.climate import RemehaHomeClimateEntity
-from custom_components.remeha_home.coordinator import RemehaHomeUpdateCoordinator
+from custom_components.remeha_home_hitmarten.api import RemehaHomeAPI
+from custom_components.remeha_home_hitmarten.climate import RemehaHomeClimateEntity
+from custom_components.remeha_home_hitmarten.coordinator import RemehaHomeUpdateCoordinator
 
 
 class ClimateTemperatureTest(IsolatedAsyncioTestCase):
