@@ -3,20 +3,33 @@
     {
       "applianceId": "test-appliance",
       "houseName": "Test Home",
+      "waterPressure": 1.6,
+      "outdoorTemperatureInformation": {
+        "applianceOutdoorTemperature": 8.0
+      },
       "climateZones": [
         {
           "climateZoneId": "test-climate-zone",
           "name": "Test Climate Zone",
           "roomTemperature": 19.5,
           "setPoint": 20.0,
-          "zoneMode": "Scheduling"
+          "setPointMin": 5.0,
+          "setPointMax": 30.0,
+          "zoneMode": "Scheduling",
+          "activeHeatingClimateTimeProgramNumber": 1,
+          "activeComfortDemand": "Idle",
+          "firePlaceModeActive": false,
+          "currentScheduleSetPoint": 20.0,
+          "nextSetpoint": 18.0,
+          "nextSwitchTime": "2025-01-15T21:00:00"
         }
       ],
       "hotWaterZones": [
         {
           "hotWaterZoneId": "test-hot-water-zone",
           "name": "Test Hot Water Zone",
-          "dhwTemperature": 51.0
+          "dhwTemperature": 51.0,
+          "dhwStatus": "Idle"
         }
       ]
     }
