@@ -1,4 +1,6 @@
 colorlog==6.7.0
 homeassistant==2025.1.4
 pip>=21.0,<23.2
+# Home Assistant pins aiodns 3.2.0, which uses the pycares 4 callback API.
+pycares==4.11.0
 ruff==0.0.292
