@@ -1,0 +1,22 @@
+{
+  "data": [
+    {
+      "heatingEnergyConsumed": 4.0,
+      "producerPerformanceStatistics": {
+        "producers": [
+          {
+            "producerType": "HeatPumpAirSource",
+            "energyType": "Electric",
+            "energyConsumptionCH": 2.5,
+            "seasonalEfficiency": 3.2
+          },
+          {
+            "producerType": "GasBoiler",
+            "energyType": "NaturalGas",
+            "energyConsumptionCH": 1.5
+          }
+        ]
+      }
+    }
+  ]
+}
