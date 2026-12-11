@@ -1,13 +1,16 @@
 """Offline Home Assistant setup and synthetic Remeha responses."""
 
+from inspect import signature
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import create_autospec, patch
 
 from aiohttp import ClientResponseError, RequestInfo
 from homeassistant import bootstrap, loader
+from homeassistant.config_entries import SOURCE_USER, ConfigEntry, ConfigEntryDisabler
 from homeassistant.core import HomeAssistant
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
@@ -17,6 +20,35 @@ from custom_components.remeha_home_hitmarten.const import DOMAIN
 
 FIXTURES = Path(__file__).with_name("fixtures")
 CLOUD_ERROR_MARKER = "synthetic-cloud-detail"
+
+
+def make_config_entry(
+    title: str,
+    *,
+    minor_version: int,
+    unique_id: str | None = DOMAIN,
+    disabled_by: ConfigEntryDisabler | None = None,
+) -> ConfigEntry:
+    """Create an entry with synthetic credentials for either supported version."""
+    entry_kwargs = {}
+    if "subentries_data" in signature(ConfigEntry).parameters:
+        entry_kwargs["subentries_data"] = None
+    return ConfigEntry(
+        domain=DOMAIN,
+        title=title,
+        data={
+            "auth_implementation": DOMAIN,
+            "token": load_fixture("config_flow.json")["initial_token"],
+        },
+        options={},
+        source=SOURCE_USER,
+        unique_id=unique_id,
+        version=1,
+        minor_version=minor_version,
+        disabled_by=disabled_by,
+        discovery_keys=MappingProxyType({}),
+        **entry_kwargs,
+    )
 
 
 class HomeAssistantTestCase(IsolatedAsyncioTestCase):

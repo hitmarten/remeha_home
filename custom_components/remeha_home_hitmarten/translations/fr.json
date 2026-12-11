@@ -2,7 +2,9 @@
     "config": {
         "abort": {
             "failed_to_authenticate": "Authentification interrompue",
-            "oauth_error": "Remeha Home a renvoyé une réponse de connexion non valide."
+            "oauth_error": "Remeha Home a renvoyé une réponse de connexion non valide.",
+            "reauth_successful": "La réauthentification de Remeha Home a réussi.",
+            "wrong_account": "Connectez-vous avec le compte Remeha Home utilisé à l’origine pour cette intégration."
         },
         "error": {
             "failed_to_authenticate": "Adresse email ou mot de passe invalide"

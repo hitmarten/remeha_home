@@ -1,12 +1,16 @@
 """Config flow for Remeha Home."""
 
+from collections.abc import Mapping
 from typing import Any
 import logging
 
 import aiohttp
+import jwt
 import voluptuous as vol
 
+from homeassistant.config_entries import SOURCE_REAUTH, UnknownEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
+from homeassistant.data_entry_flow import UnknownFlow
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.config_entry_oauth2_flow import AbstractOAuth2FlowHandler
 
@@ -18,6 +22,22 @@ from .api import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _account_subject(token: object) -> str | None:
+    """Read the account subject from a token obtained from the Remeha API."""
+    access_token = token.get("access_token") if isinstance(token, Mapping) else None
+    if not isinstance(access_token, str):
+        return None
+
+    try:
+        # Inspect the claim in the provider-issued token for account comparison only.
+        claims = jwt.decode(access_token, options={"verify_signature": False})
+    except (jwt.InvalidTokenError, UnicodeError):
+        return None
+
+    subject = claims.get("sub")
+    return subject if isinstance(subject, str) and subject.strip() else None
 
 
 class RemehaHomeLoginFlowHandler(AbstractOAuth2FlowHandler, domain=DOMAIN):
@@ -53,7 +73,8 @@ class RemehaHomeLoginFlowHandler(AbstractOAuth2FlowHandler, domain=DOMAIN):
 
     async def async_step_user(self, user_input=None):
         """Handle a flow start."""
-        await self.async_set_unique_id(DOMAIN)
+        if self.source != SOURCE_REAUTH:
+            await self.async_set_unique_id(DOMAIN)
 
         # Create a new session with a cookie jar that does not quote cookies
         # This is necessary to avoid issues with the Remeha Home authentication flow
@@ -102,10 +123,15 @@ class RemehaHomeLoginFlowHandler(AbstractOAuth2FlowHandler, domain=DOMAIN):
 
     async def async_oauth_create_entry(self, data: dict) -> dict:
         """Create an oauth config entry or update existing entry for reauth."""
-        existing_entry = await self.async_set_unique_id(DOMAIN)
-        if existing_entry:
-            self.hass.config_entries.async_update_entry(existing_entry, data=data)
-            await self.hass.config_entries.async_reload(existing_entry.entry_id)
-            return self.async_abort(reason="reauth_successful")
+        if self.source == SOURCE_REAUTH:
+            try:
+                entry = self._get_reauth_entry()
+            except UnknownEntry:
+                # Home Assistant closes the reauth flow when the entry is removed.
+                raise UnknownFlow from None
+            subject = _account_subject(entry.data.get("token"))
+            if subject is not None and _account_subject(data["token"]) != subject:
+                return self.async_abort(reason="wrong_account")
+            return self.async_update_reload_and_abort(entry, data_updates=data)
 
         return self.async_create_entry(title=DEFAULT_ENTRY_TITLE, data=data)

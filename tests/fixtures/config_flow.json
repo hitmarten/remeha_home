@@ -3,6 +3,8 @@
     "email": "test@example.invalid",
     "password": "synthetic-password"
   },
+  "account_subject": "synthetic-original-account",
+  "different_account_subject": "synthetic-different-account",
   "initial_token": {
     "access_token": "synthetic-initial-token",
     "expires_in": 3600
@@ -10,5 +12,14 @@
   "replacement_token": {
     "access_token": "synthetic-replacement-token",
     "expires_in": 3600
+  },
+  "oauth": {
+    "csrf_cookie": "synthetic-csrf",
+    "authorize_headers": {"x-request-id": "synthetic-request"},
+    "sign_in_response": {"status": "200"},
+    "callback_headers": {"location": "com.b2c.remehaapp://login-callback?code=synthetic%2Bcode"},
+    "authorization_code": "synthetic+code",
+    "refresh_token": "synthetic-refresh",
+    "refresh_error": {"error": "invalid_grant", "error_description": "synthetic-oauth-error"}
   }
 }

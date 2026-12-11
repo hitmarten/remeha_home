@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 import secrets
-import urllib
+import urllib.parse
 
 import asyncio
 from aiohttp import ClientError, ClientResponseError, ClientSession, RequestInfo
@@ -294,7 +294,7 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
             # Parse the callback url for the authorization code
             parsed_callback_url = urllib.parse.urlparse(response.headers["location"])
             query_string_dict = urllib.parse.parse_qs(parsed_callback_url.query)
-            authorization_code = query_string_dict["code"]
+            authorization_code = query_string_dict["code"][0]
 
             # Request a new token with the authorization code
             grant_params = {

@@ -2,7 +2,9 @@
     "config": {
         "abort": {
             "failed_to_authenticate": "Failed to authenticate",
-            "oauth_error": "Remeha Home returned an invalid sign-in response."
+            "oauth_error": "Remeha Home returned an invalid sign-in response.",
+            "reauth_successful": "Remeha Home reauthentication was successful.",
+            "wrong_account": "Sign in with the Remeha Home account originally used for this integration."
         },
         "error": {
             "failed_to_authenticate": "Invalid email address and/or password"
