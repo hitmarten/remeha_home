@@ -1,34 +1,23 @@
 """Load the integration in Home Assistant with a simulated appliance."""
 
 from inspect import signature
-from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
 
-from homeassistant import bootstrap, loader
 from homeassistant.components.climate.const import ATTR_CURRENT_TEMPERATURE
 from homeassistant.config_entries import SOURCE_USER, ConfigEntry, ConfigEntryState
 from homeassistant.const import ATTR_TEMPERATURE, STATE_UNAVAILABLE
-from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry, entity_registry
 
 from custom_components.remeha_home_hitmarten.const import DOMAIN
-from remeha_fixtures import mock_remeha_api
+from remeha_fixtures import HomeAssistantTestCase, mock_remeha_api
 
 
-class ConfigEntryTest(IsolatedAsyncioTestCase):
+class ConfigEntryTest(HomeAssistantTestCase):
     """Exercise the config entry lifecycle through Home Assistant."""
 
     async def asyncSetUp(self) -> None:
-        """Load the integration in an isolated Home Assistant instance."""
-        config_dir = self.enterContext(TemporaryDirectory())
-        hass = HomeAssistant(config_dir)
-        self.hass = hass
-        self.addAsyncCleanup(hass.async_stop, force=True)
-        hass.config.skip_pip = True
-        loader.async_setup(hass)
-        self.assertIs(await bootstrap.async_from_config_dict({}, hass), hass)
+        """Load a preconfigured entry in Home Assistant."""
+        await super().asyncSetUp()
 
         entry_kwargs = {}
         if "subentries_data" in signature(ConfigEntry).parameters:
@@ -45,14 +34,7 @@ class ConfigEntryTest(IsolatedAsyncioTestCase):
             discovery_keys=MappingProxyType({}),
             **entry_kwargs,
         )
-        self.api = mock_remeha_api()
-        # OAuth's HTTP session is unused, and the test container has no multicast network.
-        self.enterContext(
-            patch(f"custom_components.{DOMAIN}.async_get_clientsession", autospec=True)
-        )
-        self.api_factory = self.enterContext(
-            patch(f"custom_components.{DOMAIN}.RemehaHomeAPI", return_value=self.api)
-        )
+        hass = self.hass
         await hass.config_entries.async_add(self.entry)
         await hass.async_block_till_done()
         self.assertEqual(self.entry.state, ConfigEntryState.LOADED)
