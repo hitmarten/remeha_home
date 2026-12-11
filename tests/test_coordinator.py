@@ -3,14 +3,11 @@
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 
-from aiohttp import ClientResponseError, RequestInfo
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from multidict import CIMultiDict, CIMultiDictProxy
-from yarl import URL
 
 from custom_components.remeha_home_hitmarten.coordinator import RemehaHomeUpdateCoordinator
-from remeha_fixtures import mock_remeha_api
+from remeha_fixtures import dashboard_unauthorized_error, mock_remeha_api
 
 
 class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
@@ -48,11 +45,7 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
 
     async def test_unauthorized_refresh_reports_auth_failure(self) -> None:
         """Mark expired credentials as an authentication failure for Home Assistant."""
-        url = URL("https://example.invalid/homes/dashboard")
-        request = RequestInfo(url, "GET", CIMultiDictProxy(CIMultiDict()), url)
-        self.api.async_get_dashboard.side_effect = ClientResponseError(
-            request, (), status=401
-        )
+        self.api.async_get_dashboard.side_effect = dashboard_unauthorized_error()
 
         with self.assertLogs(RemehaHomeUpdateCoordinator.__module__, level="ERROR"):
             await self.coordinator.async_refresh()
