@@ -43,16 +43,17 @@ class HomeAssistantTestCase(IsolatedAsyncioTestCase):
 def mock_remeha_api():
     """Return a fresh mocked client with the responses for one appliance."""
     api = create_autospec(RemehaHomeAPI, instance=True, spec_set=True)
-    api.async_get_dashboard.return_value = json.loads(
-        (FIXTURES / "dashboard.json").read_text(encoding="utf-8")
+    api.async_get_dashboard.return_value = load_fixture("dashboard.json")
+    api.async_get_appliance_technical_information.return_value = load_fixture(
+        "technical_information.json"
     )
-    api.async_get_appliance_technical_information.return_value = json.loads(
-        (FIXTURES / "technical_information.json").read_text(encoding="utf-8")
-    )
-    api.async_get_consumption_data_for_today.return_value = json.loads(
-        (FIXTURES / "consumption.json").read_text(encoding="utf-8")
-    )
+    api.async_get_consumption_data_for_today.return_value = load_fixture("consumption.json")
     return api
+
+
+def load_fixture(filename: str) -> dict:
+    """Read a fresh copy of the synthetic data in a JSON fixture."""
+    return json.loads((FIXTURES / filename).read_text(encoding="utf-8"))
 
 
 def dashboard_unauthorized_error() -> ClientResponseError:

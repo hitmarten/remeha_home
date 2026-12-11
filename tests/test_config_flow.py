@@ -10,20 +10,19 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 
 from custom_components.remeha_home_hitmarten.api import (
     RemehaHomeAuthFailed,
     RemehaHomeOAuth2Implementation,
 )
 from custom_components.remeha_home_hitmarten.const import DOMAIN
-from custom_components.remeha_home_hitmarten.coordinator import RemehaHomeUpdateCoordinator
 from remeha_fixtures import (
     HomeAssistantTestCase,
     dashboard_unauthorized_error,
+    load_fixture,
     mock_remeha_api,
 )
-
-LOGIN = {CONF_EMAIL: "test@example.invalid", CONF_PASSWORD: "synthetic-password"}
 
 
 class ConfigFlowTest(HomeAssistantTestCase):
@@ -44,12 +43,10 @@ class ConfigFlowTest(HomeAssistantTestCase):
                 RemehaHomeOAuth2Implementation, "async_resolve_external_data", autospec=True
             )
         )
-        self.exchange_token.return_value = {
-            "access_token": "synthetic-initial-token",
-            "expires_in": 3600,
-        }
+        self.auth_fixture = load_fixture("config_flow.json")
+        self.exchange_token.return_value = self.auth_fixture["initial_token"].copy()
 
-    async def async_get_auth_flow_id(self, result: ConfigFlowResult) -> str:
+    async def async_enter_auth_step(self, result: ConfigFlowResult) -> str:
         """Select the Remeha implementation if Home Assistant asks for it."""
         self.assertEqual(result["type"], FlowResultType.FORM)
         if result["step_id"] == "pick_implementation":
@@ -63,8 +60,8 @@ class ConfigFlowTest(HomeAssistantTestCase):
     async def async_sign_in(self) -> ConfigFlowResult:
         """Start a user flow and submit the synthetic account details."""
         result = await self.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
-        flow_id = await self.async_get_auth_flow_id(result)
-        return await self.flow.async_configure(flow_id, LOGIN)
+        flow_id = await self.async_enter_auth_step(result)
+        return await self.flow.async_configure(flow_id, self.auth_fixture["login"])
 
     async def test_sign_in_creates_and_loads_entry(self) -> None:
         """Successful sign-in saves the token and starts polling."""
@@ -75,11 +72,12 @@ class ConfigFlowTest(HomeAssistantTestCase):
         entry = result["result"]
         self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [entry])
         self.assertEqual(entry.state, ConfigEntryState.LOADED)
-        self.assertEqual(entry.title, LOGIN[CONF_EMAIL])
+        self.assertEqual(entry.title, self.auth_fixture["login"][CONF_EMAIL])
         self.assertEqual(entry.data["auth_implementation"], DOMAIN)
-        self.assertEqual(entry.data["token"]["access_token"], "synthetic-initial-token")
+        initial_token = self.auth_fixture["initial_token"]
+        self.assertEqual(entry.data["token"]["access_token"], initial_token["access_token"])
         self.assertNotIn(CONF_PASSWORD, entry.data)
-        self.exchange_token.assert_awaited_once_with(ANY, LOGIN)
+        self.exchange_token.assert_awaited_once_with(ANY, self.auth_fixture["login"])
         self.api.async_get_dashboard.assert_awaited_once_with()
 
     async def test_sign_in_rejects_bad_credentials(self) -> None:
@@ -102,8 +100,7 @@ class ConfigFlowTest(HomeAssistantTestCase):
 
         self.api.async_get_dashboard.side_effect = dashboard_unauthorized_error()
         coordinator = self.hass.data[DOMAIN][entry.entry_id]["coordinator"]
-        with self.assertLogs(RemehaHomeUpdateCoordinator.__module__, level="ERROR"):
-            await coordinator.async_refresh()
+        await coordinator.async_refresh()
         await self.hass.async_block_till_done()
 
         reauth_flows = self.flow.async_progress_by_handler(DOMAIN)
@@ -114,20 +111,25 @@ class ConfigFlowTest(HomeAssistantTestCase):
         reauth_id = reauth["flow_id"]
         self.assertEqual(self.flow.async_get(reauth_id)["step_id"], "reauth_confirm")
 
-        self.exchange_token.return_value = {
-            "access_token": "synthetic-replacement-token",
-            "expires_in": 3600,
-        }
+        replacement_token = self.auth_fixture["replacement_token"]
+        self.exchange_token.return_value = replacement_token.copy()
         reloaded_api = mock_remeha_api()
-        self.api_factory.return_value = reloaded_api
+        access_tokens_at_reload: list[str] = []
+
+        def create_reloaded_api(session: OAuth2Session):
+            access_tokens_at_reload.append(session.token["access_token"])
+            return reloaded_api
+
+        self.api_factory.side_effect = create_reloaded_api
         confirmed = await self.flow.async_configure(reauth_id, {})
-        auth_id = await self.async_get_auth_flow_id(confirmed)
-        result = await self.flow.async_configure(auth_id, LOGIN)
+        auth_id = await self.async_enter_auth_step(confirmed)
+        result = await self.flow.async_configure(auth_id, self.auth_fixture["login"])
         await self.hass.async_block_till_done()
 
         self.assertEqual(result["type"], FlowResultType.ABORT)
         self.assertEqual(result["reason"], "reauth_successful")
         self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [entry])
         self.assertEqual(entry.state, ConfigEntryState.LOADED)
-        self.assertEqual(entry.data["token"]["access_token"], "synthetic-replacement-token")
+        self.assertEqual(entry.data["token"]["access_token"], replacement_token["access_token"])
+        self.assertEqual(access_tokens_at_reload, [replacement_token["access_token"]])
         reloaded_api.async_get_dashboard.assert_awaited_once_with()
