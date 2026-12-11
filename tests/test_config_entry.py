@@ -1,11 +1,9 @@
 """Load the integration in Home Assistant with a simulated appliance."""
 
-from inspect import signature
 import json
-from types import MappingProxyType
 
 from homeassistant.components.climate.const import ATTR_CURRENT_TEMPERATURE
-from homeassistant.config_entries import SOURCE_USER, ConfigEntry, ConfigEntryState
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import ATTR_TEMPERATURE, STATE_UNAVAILABLE
 from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.loader import async_get_integration
@@ -16,30 +14,9 @@ from remeha_fixtures import (
     HomeAssistantTestCase,
     cloud_response_error,
     dashboard_unauthorized_error,
+    make_config_entry,
     mock_remeha_api,
 )
-
-
-def make_config_entry(title: str, *, minor_version: int) -> ConfigEntry:
-    """Create an entry with synthetic credentials for either supported version."""
-    entry_kwargs = {}
-    if "subentries_data" in signature(ConfigEntry).parameters:
-        entry_kwargs["subentries_data"] = None
-    return ConfigEntry(
-        domain=DOMAIN,
-        title=title,
-        data={
-            "auth_implementation": DOMAIN,
-            "token": {"access_token": "synthetic-access-token"},
-        },
-        options={},
-        source=SOURCE_USER,
-        unique_id=DOMAIN,
-        version=1,
-        minor_version=minor_version,
-        discovery_keys=MappingProxyType({}),
-        **entry_kwargs,
-    )
 
 
 class ConfigEntryMigrationTest(HomeAssistantTestCase):

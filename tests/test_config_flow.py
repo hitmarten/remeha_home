@@ -1,15 +1,20 @@
 """Exercise Remeha sign-in and reauthentication through Home Assistant."""
 
+from copy import deepcopy
 from unittest.mock import ANY, patch
+
+import jwt
 
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_USER,
+    ConfigEntry,
+    ConfigEntryDisabler,
     ConfigEntryState,
     ConfigFlowResult,
 )
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, UnknownFlow
 from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 
 from custom_components.remeha_home_hitmarten.api import (
@@ -23,6 +28,7 @@ from remeha_fixtures import (
     HomeAssistantTestCase,
     dashboard_unauthorized_error,
     load_fixture,
+    make_config_entry,
     mock_remeha_api,
 )
 
@@ -34,7 +40,7 @@ class ConfigFlowTest(HomeAssistantTestCase):
         """Keep the config flow offline while exercising its real steps."""
         await super().asyncSetUp()
         self.flow = self.hass.config_entries.flow
-        self.enterContext(
+        self.create_session = self.enterContext(
             patch(
                 f"custom_components.{DOMAIN}.config_flow.async_create_clientsession",
                 autospec=True,
@@ -64,6 +70,31 @@ class ConfigFlowTest(HomeAssistantTestCase):
         result = await self.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
         flow_id = await self.async_enter_auth_step(result)
         return await self.flow.async_configure(flow_id, self.auth_fixture["login"])
+
+    async def async_submit_reauth(self, entry: ConfigEntry) -> ConfigFlowResult:
+        """Start reauthentication for an entry and submit the synthetic login."""
+        result = await self.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_REAUTH, "entry_id": entry.entry_id},
+            data=entry.data,
+        )
+        self.assertEqual(result["step_id"], "reauth_confirm")
+        return await self.async_complete_reauth(result["flow_id"])
+
+    async def async_complete_reauth(self, reauth_id: str) -> ConfigFlowResult:
+        """Confirm an existing reauthentication flow and submit the synthetic login."""
+        confirmed = await self.flow.async_configure(reauth_id, {})
+        flow_id = await self.async_enter_auth_step(confirmed)
+        return await self.flow.async_configure(flow_id, self.auth_fixture["login"])
+
+    def account_token(self, fixture_key: str, subject: str | None) -> dict:
+        """Build a synthetic JWT with the given subject and a fixture-specific ID."""
+        token = self.auth_fixture[fixture_key].copy()
+        claims = {"jti": token["access_token"]}
+        if subject is not None:
+            claims["sub"] = subject
+        token["access_token"] = jwt.encode(claims, key="", algorithm="none")
+        return token
 
     async def test_sign_in_creates_and_loads_entry(self) -> None:
         """Successful sign-in saves the token and starts polling."""
@@ -119,8 +150,102 @@ class ConfigFlowTest(HomeAssistantTestCase):
         self.assertIn("Invalid OAuth token response", "\n".join(logs.output))
         self.assertNotIn("synthetic-oauth-token", "\n".join(logs.output))
 
+    async def test_duplicate_setup_aborts_before_sign_in(self) -> None:
+        """A configured entry blocks setup even if it has no unique ID."""
+        result = await self.async_sign_in()
+        entry = result["result"]
+        await self.hass.async_block_till_done()
+        stored_data = deepcopy(dict(entry.data))
+        self.create_session.reset_mock()
+        self.exchange_token.reset_mock()
+        self.api_factory.reset_mock()
+
+        for unique_id in (DOMAIN, None):
+            with self.subTest(unique_id=unique_id):
+                self.hass.config_entries.async_update_entry(entry, unique_id=unique_id)
+                result = await self.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+                self.assertEqual(result["type"], FlowResultType.ABORT)
+                self.assertEqual(result["reason"], "single_instance_allowed")
+
+        await self.hass.async_block_till_done()
+        self.assertEqual(entry.data, stored_data)
+        self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [entry])
+        self.create_session.assert_not_called()
+        self.exchange_token.assert_not_awaited()
+        self.api_factory.assert_not_called()
+
+    async def test_reauth_rejects_different_or_missing_subject(self) -> None:
+        """An identified account requires a matching replacement subject."""
+        self.exchange_token.return_value = self.account_token(
+            "initial_token", self.auth_fixture["account_subject"]
+        )
+        result = await self.async_sign_in()
+        entry = result["result"]
+        await self.hass.async_block_till_done()
+        stored_data = deepcopy(dict(entry.data))
+        self.api_factory.reset_mock()
+
+        for subject in (self.auth_fixture["different_account_subject"], None, " "):
+            with self.subTest(subject=subject):
+                self.exchange_token.return_value = self.account_token("replacement_token", subject)
+                result = await self.async_submit_reauth(entry)
+                await self.hass.async_block_till_done()
+
+                self.assertEqual(result["type"], FlowResultType.ABORT)
+                self.assertEqual(result["reason"], "wrong_account")
+                self.assertEqual(entry.data, stored_data)
+                self.api_factory.assert_not_called()
+
+    async def test_reauth_updates_legacy_entry_without_subject_or_unique_id(self) -> None:
+        """Successful sign-in can recover an older entry with an opaque token."""
+        other_entry = make_config_entry(
+            "Other Remeha Home entry", minor_version=2, disabled_by=ConfigEntryDisabler.USER
+        )
+        entry = make_config_entry("Remeha Home", minor_version=2, unique_id=None)
+        await self.hass.config_entries.async_add(other_entry)
+        await self.hass.config_entries.async_add(entry)
+        await self.hass.async_block_till_done()
+        other_data = deepcopy(dict(other_entry.data))
+        self.api_factory.reset_mock()
+        replacement = self.account_token("replacement_token", self.auth_fixture["account_subject"])
+        self.exchange_token.return_value = replacement.copy()
+
+        result = await self.async_submit_reauth(entry)
+        await self.hass.async_block_till_done()
+
+        self.assertEqual(result["type"], FlowResultType.ABORT)
+        self.assertEqual(result["reason"], "reauth_successful")
+        self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [other_entry, entry])
+        self.assertEqual(other_entry.data, other_data)
+        self.assertEqual(entry.data["token"]["access_token"], replacement["access_token"])
+        self.api_factory.assert_called_once()
+        reloaded_session = self.api_factory.call_args.args[0]
+        self.assertEqual(reloaded_session.config_entry.entry_id, entry.entry_id)
+
+    async def test_removing_entry_during_reauth_closes_flow(self) -> None:
+        """A pending sign-in cannot update or recreate a removed entry."""
+        result = await self.async_sign_in()
+        entry = result["result"]
+        await self.hass.async_block_till_done()
+        self.api_factory.reset_mock()
+
+        async def remove_entry(*_args):
+            await self.hass.config_entries.async_remove(entry.entry_id)
+            return self.auth_fixture["replacement_token"].copy()
+
+        self.exchange_token.side_effect = remove_entry
+        with self.assertRaises(UnknownFlow):
+            await self.async_submit_reauth(entry)
+
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [])
+        self.api_factory.assert_not_called()
+
     async def test_reauth_after_unauthorized_refresh_updates_entry(self) -> None:
         """A 401 starts reauth, which updates the existing entry and resumes polling."""
+        subject = self.auth_fixture["account_subject"]
+        initial_token = self.account_token("initial_token", subject)
+        self.exchange_token.return_value = initial_token.copy()
         result = await self.async_sign_in()
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
         entry = result["result"]
@@ -138,7 +263,7 @@ class ConfigFlowTest(HomeAssistantTestCase):
             CLOUD_ERROR_MARKER,
             self.auth_fixture["login"][CONF_EMAIL],
             self.auth_fixture["login"][CONF_PASSWORD],
-            self.auth_fixture["initial_token"]["access_token"],
+            initial_token["access_token"],
         ):
             self.assertNotIn(marker, log_output)
 
@@ -150,7 +275,7 @@ class ConfigFlowTest(HomeAssistantTestCase):
         reauth_id = reauth["flow_id"]
         self.assertEqual(self.flow.async_get(reauth_id)["step_id"], "reauth_confirm")
 
-        replacement_token = self.auth_fixture["replacement_token"]
+        replacement_token = self.account_token("replacement_token", subject)
         self.exchange_token.return_value = replacement_token.copy()
         reloaded_api = mock_remeha_api()
         access_tokens_at_reload: list[str] = []
@@ -160,9 +285,7 @@ class ConfigFlowTest(HomeAssistantTestCase):
             return reloaded_api
 
         self.api_factory.side_effect = create_reloaded_api
-        confirmed = await self.flow.async_configure(reauth_id, {})
-        auth_id = await self.async_enter_auth_step(confirmed)
-        result = await self.flow.async_configure(auth_id, self.auth_fixture["login"])
+        result = await self.async_complete_reauth(reauth_id)
         await self.hass.async_block_till_done()
 
         self.assertEqual(result["type"], FlowResultType.ABORT)

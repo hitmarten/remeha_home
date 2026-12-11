@@ -9,5 +9,6 @@
   "integration_type": "device",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/hitmarten/remeha_home/issues",
+  "single_config_entry": true,
   "version": "0.0.0"
 }

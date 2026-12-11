@@ -1,18 +1,27 @@
 """Verify that cloud request failures can be logged without sensitive data."""
 
+from http.cookies import SimpleCookie
+import json
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
-from aiohttp import ClientResponse, ClientResponseError, ClientSession, ServerTimeoutError
+from aiohttp import (
+    ClientResponse,
+    ClientResponseError,
+    ClientSession,
+    ContentTypeError,
+    ServerTimeoutError,
+)
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 
 from custom_components.remeha_home_hitmarten.api import (
+    OAUTH_HOST,
     RemehaHomeAPI,
     RemehaHomeInvalidToken,
     RemehaHomeOAuth2Implementation,
 )
-from remeha_fixtures import CLOUD_ERROR_MARKER, cloud_response_error
+from remeha_fixtures import CLOUD_ERROR_MARKER, cloud_response_error, load_fixture
 
 
 class APIErrorTest(IsolatedAsyncioTestCase):
@@ -34,8 +43,8 @@ class APIErrorTest(IsolatedAsyncioTestCase):
         self.assertNotIn(CLOUD_ERROR_MARKER, repr(raised.exception))
 
 
-class OAuthErrorTest(IsolatedAsyncioTestCase):
-    """Exercise rejected token responses from a mocked HTTP session."""
+class OAuthTest(IsolatedAsyncioTestCase):
+    """Exercise OAuth requests and token responses from a mocked HTTP session."""
 
     def setUp(self) -> None:
         """Create a session that returns a configurable OAuth response."""
@@ -44,6 +53,36 @@ class OAuthErrorTest(IsolatedAsyncioTestCase):
         self.response.json = AsyncMock()
         self.session.post.return_value.__aenter__.return_value = self.response
         self.oauth = RemehaHomeOAuth2Implementation(self.session)
+
+    async def test_sign_in_sends_authorization_code_as_a_string(self) -> None:
+        """Send the decoded callback code as one form field in the token request."""
+        fixture = load_fixture("config_flow.json")
+        oauth = fixture["oauth"]
+        cookies = SimpleCookie()
+        cookies["x-ms-cpim-csrf"] = oauth["csrf_cookie"]
+        cookies["x-ms-cpim-csrf"]["domain"] = OAUTH_HOST
+        self.session.cookie_jar = cookies.values()
+        authorize = MagicMock(spec=ClientResponse, headers=oauth["authorize_headers"])
+        callback = MagicMock(spec=ClientResponse, headers=oauth["callback_headers"])
+        self.session.get = AsyncMock(side_effect=(authorize, callback))
+        login = MagicMock(
+            spec=ClientResponse,
+            text=AsyncMock(return_value=json.dumps(oauth["sign_in_response"])),
+        )
+        self.session.post.side_effect = (
+            AsyncMock(return_value=login)(),
+            self.session.post.return_value,
+        )
+        self.response.status = 200
+        self.response.json.return_value = fixture["initial_token"].copy()
+
+        token = await self.oauth.async_resolve_external_data(fixture["login"])
+
+        self.assertEqual(self.session.post.call_count, 2)
+        grant = self.session.post.call_args.kwargs["data"]
+        self.assertEqual(grant["grant_type"], "authorization_code")
+        self.assertEqual(grant["code"], oauth["authorization_code"])
+        self.assertEqual(token, fixture["initial_token"])
 
     async def test_sign_in_timeout_keeps_timeout_classification(self) -> None:
         """Redact aiohttp timeout text while preserving Home Assistant's timeout path."""
@@ -56,20 +95,28 @@ class OAuthErrorTest(IsolatedAsyncioTestCase):
 
     async def test_oauth_rejection_logs_status_without_response_body(self) -> None:
         """Keep the existing reauthentication signal and log only the status."""
+        oauth = load_fixture("config_flow.json")["oauth"]
+        error = oauth["refresh_error"]
         self.response.status = 400
-        self.response.json.return_value = {"error_description": "synthetic-oauth-error"}
-
-        with (
-            self.assertLogs(RemehaHomeOAuth2Implementation.__module__, "ERROR") as logs,
-            self.assertRaises(ConfigEntryAuthFailed),
+        for body_description, payload, json_error in (
+            ("JSON with description", error, None),
+            ("JSON without description", {"error": error["error"]}, None),
+            ("HTML", None, ContentTypeError(self.response.request_info, ())),
         ):
-            await self.oauth.async_refresh_token({"refresh_token": "synthetic-refresh"})
+            with self.subTest(body=body_description):
+                self.response.json.return_value = payload
+                self.response.json.side_effect = json_error
+                with (
+                    self.assertLogs(RemehaHomeOAuth2Implementation.__module__, "ERROR") as logs,
+                    self.assertRaises(ConfigEntryAuthFailed),
+                ):
+                    await self.oauth.async_refresh_token({"refresh_token": oauth["refresh_token"]})
 
-        log_output = "\n".join(logs.output)
-        self.assertIn("OAuth token request returned HTTP 400", log_output)
-        self.assertNotIn("synthetic-oauth-error", log_output)
-        self.assertNotIn("synthetic-refresh", log_output)
-        self.response.json.assert_not_awaited()
+                log_output = "\n".join(logs.output)
+                self.assertIn("OAuth token request returned HTTP 400", log_output)
+                self.assertNotIn(error["error_description"], log_output)
+                self.assertNotIn(oauth["refresh_token"], log_output)
+                self.response.json.assert_not_awaited()
 
     async def test_invalid_token_expiry_reports_safe_error(self) -> None:
         """A non-numeric expiry cannot leak the value in error text."""
