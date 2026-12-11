@@ -1,7 +1,8 @@
 {
     "config": {
         "abort": {
-            "failed_to_authenticate": "Authentification interrompue"
+            "failed_to_authenticate": "Authentification interrompue",
+            "oauth_error": "Remeha Home a renvoyé une réponse de connexion non valide."
         },
         "error": {
             "failed_to_authenticate": "Adresse email ou mot de passe invalide"

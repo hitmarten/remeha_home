@@ -16,6 +16,7 @@ from custom_components.remeha_home_hitmarten.api import RemehaHomeAPI
 from custom_components.remeha_home_hitmarten.const import DOMAIN
 
 FIXTURES = Path(__file__).with_name("fixtures")
+CLOUD_ERROR_MARKER = "synthetic-cloud-detail"
 
 
 class HomeAssistantTestCase(IsolatedAsyncioTestCase):
@@ -58,6 +59,11 @@ def load_fixture(filename: str) -> dict:
 
 def dashboard_unauthorized_error() -> ClientResponseError:
     """Simulate a dashboard request rejected because credentials have expired."""
-    url = URL("https://example.invalid/homes/dashboard")
+    return cloud_response_error(401)
+
+
+def cloud_response_error(status: int) -> ClientResponseError:
+    """Simulate an HTTP error with a synthetic marker in its message and URL."""
+    url = URL(f"https://example.invalid/appliances/{CLOUD_ERROR_MARKER}")
     request = RequestInfo(url, "GET", CIMultiDictProxy(CIMultiDict()), url)
-    return ClientResponseError(request, (), status=401)
+    return ClientResponseError(request, (), status=status, message=CLOUD_ERROR_MARKER)

@@ -1,7 +1,8 @@
 {
     "config": {
         "abort": {
-            "failed_to_authenticate": "Authentificeren mislukt"
+            "failed_to_authenticate": "Authentificeren mislukt",
+            "oauth_error": "Remeha Home gaf een ongeldige reactie op de aanmelding."
         },
         "error": {
             "failed_to_authenticate": "Verkeerd e-mailadres en/of wachtwoord"

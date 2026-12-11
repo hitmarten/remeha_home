@@ -2,6 +2,7 @@
   "data": [
     {
       "heatingEnergyConsumed": 4.0,
+      "synthetic-consumption-key": "synthetic-consumption-value",
       "producerPerformanceStatistics": {
         "producers": [
           {
