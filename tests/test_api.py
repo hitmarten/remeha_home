@@ -3,7 +3,7 @@
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
-from aiohttp import ClientResponse, ClientResponseError, ClientSession
+from aiohttp import ClientResponse, ClientResponseError, ClientSession, ServerTimeoutError
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 
@@ -39,11 +39,20 @@ class OAuthErrorTest(IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         """Create a session that returns a configurable OAuth response."""
-        session = MagicMock(spec=ClientSession)
+        self.session = MagicMock(spec=ClientSession)
         self.response = MagicMock(spec=ClientResponse)
         self.response.json = AsyncMock()
-        session.post.return_value.__aenter__.return_value = self.response
-        self.oauth = RemehaHomeOAuth2Implementation(session)
+        self.session.post.return_value.__aenter__.return_value = self.response
+        self.oauth = RemehaHomeOAuth2Implementation(self.session)
+
+    async def test_sign_in_timeout_keeps_timeout_classification(self) -> None:
+        """Redact aiohttp timeout text while preserving Home Assistant's timeout path."""
+        self.session.get = AsyncMock(side_effect=ServerTimeoutError(CLOUD_ERROR_MARKER))
+
+        with self.assertRaisesRegex(TimeoutError, "^Cloud request timed out$"):
+            await self.oauth.async_resolve_external_data(
+                {"email": "synthetic@example.invalid", "password": "synthetic-password"}
+            )
 
     async def test_oauth_rejection_logs_status_without_response_body(self) -> None:
         """Keep the existing reauthentication signal and log only the status."""

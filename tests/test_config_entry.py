@@ -11,7 +11,72 @@ from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.loader import async_get_integration
 
 from custom_components.remeha_home_hitmarten.const import DOMAIN
-from remeha_fixtures import HomeAssistantTestCase, cloud_response_error, mock_remeha_api
+from remeha_fixtures import (
+    CLOUD_ERROR_MARKER,
+    HomeAssistantTestCase,
+    cloud_response_error,
+    dashboard_unauthorized_error,
+    mock_remeha_api,
+)
+
+
+def make_config_entry(title: str, *, minor_version: int) -> ConfigEntry:
+    """Create an entry with synthetic credentials for either supported version."""
+    entry_kwargs = {}
+    if "subentries_data" in signature(ConfigEntry).parameters:
+        entry_kwargs["subentries_data"] = None
+    return ConfigEntry(
+        domain=DOMAIN,
+        title=title,
+        data={
+            "auth_implementation": DOMAIN,
+            "token": {"access_token": "synthetic-access-token"},
+        },
+        options={},
+        source=SOURCE_USER,
+        unique_id=DOMAIN,
+        version=1,
+        minor_version=minor_version,
+        discovery_keys=MappingProxyType({}),
+        **entry_kwargs,
+    )
+
+
+class ConfigEntryMigrationTest(HomeAssistantTestCase):
+    """Exercise legacy title migration before Home Assistant polls the API."""
+
+    async def test_migration_removes_email_title_before_setup_failure(self) -> None:
+        """A first-poll auth failure logs the migrated title."""
+        email = "synthetic-account@example.invalid"
+        entry = make_config_entry(email, minor_version=1)
+        original_data = dict(entry.data)
+        entry_id = entry.entry_id
+        self.api.async_get_dashboard.side_effect = dashboard_unauthorized_error()
+
+        with self.assertLogs(level="DEBUG") as logs:
+            await self.hass.config_entries.async_add(entry)
+            await self.hass.async_block_till_done()
+
+        self.assertEqual(entry.title, "Remeha Home")
+        self.assertEqual((entry.version, entry.minor_version), (1, 2))
+        self.assertEqual(entry.entry_id, entry_id)
+        self.assertEqual(entry.data, original_data)
+        self.assertEqual(entry.unique_id, DOMAIN)
+        log_output = "\n".join(logs.output)
+        self.assertIn("could not authenticate", log_output)
+        self.assertNotIn(email, log_output)
+        self.assertNotIn(CLOUD_ERROR_MARKER, log_output)
+        self.api.async_get_dashboard.assert_awaited_once_with()
+
+    async def test_migration_preserves_custom_title(self) -> None:
+        """Names that are not standalone email addresses survive migration."""
+        entry = make_config_entry("Heat pump @ home", minor_version=1)
+        await self.hass.config_entries.async_add(entry)
+        await self.hass.async_block_till_done()
+
+        self.assertEqual(entry.title, "Heat pump @ home")
+        self.assertEqual(entry.minor_version, 2)
+        self.assertEqual(entry.state, ConfigEntryState.LOADED)
 
 
 class ConfigEntryTest(HomeAssistantTestCase):
@@ -21,23 +86,8 @@ class ConfigEntryTest(HomeAssistantTestCase):
         """Load a preconfigured entry in Home Assistant."""
         await super().asyncSetUp()
 
-        entry_kwargs = {}
-        if "subentries_data" in signature(ConfigEntry).parameters:
-            entry_kwargs["subentries_data"] = None
-        self.entry = ConfigEntry(
-            domain=DOMAIN,
-            title="synthetic-account@example.invalid",
-            data={
-                "auth_implementation": DOMAIN,
-                "token": {"access_token": "synthetic-access-token"},
-            },
-            options={},
-            source=SOURCE_USER,
-            unique_id=DOMAIN,
-            version=1,
-            minor_version=1,
-            discovery_keys=MappingProxyType({}),
-            **entry_kwargs,
+        self.entry = make_config_entry(
+            "synthetic-account@example.invalid", minor_version=2
         )
         hass = self.hass
         await hass.config_entries.async_add(self.entry)

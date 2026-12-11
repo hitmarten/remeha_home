@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
@@ -10,7 +12,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import RemehaHomeOAuth2Implementation, RemehaHomeAPI
 from .config_flow import RemehaHomeLoginFlowHandler
-from .const import DOMAIN
+from .const import DEFAULT_ENTRY_TITLE, DOMAIN
 from .coordinator import RemehaHomeUpdateCoordinator
 
 PLATFORMS: list[Platform] = [
@@ -19,6 +21,8 @@ PLATFORMS: list[Platform] = [
     Platform.SENSOR,
     Platform.SWITCH,
 ]
+
+_EMAIL_TITLE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
@@ -29,6 +33,21 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         hass,
         RemehaHomeOAuth2Implementation(async_get_clientsession(hass)),
     )
+
+    return True
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Replace legacy email titles before Home Assistant can log them during setup."""
+    if entry.version != RemehaHomeLoginFlowHandler.VERSION:
+        return False
+
+    if entry.minor_version < 2:
+        title = entry.title
+        # Older entries did not record whether the title was set through sign-in.
+        if _EMAIL_TITLE.fullmatch(title.strip()):
+            title = DEFAULT_ENTRY_TITLE
+        hass.config_entries.async_update_entry(entry, title=title, minor_version=2)
 
     return True
 

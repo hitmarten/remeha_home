@@ -10,7 +10,7 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.config_entry_oauth2_flow import AbstractOAuth2FlowHandler
 
-from .const import DOMAIN
+from .const import DEFAULT_ENTRY_TITLE, DOMAIN
 from .api import (
     RemehaHomeAuthFailed,
     RemehaHomeInvalidToken,
@@ -24,6 +24,7 @@ class RemehaHomeLoginFlowHandler(AbstractOAuth2FlowHandler, domain=DOMAIN):
     """Config flow to handle RemehaHome authentication."""
 
     DOMAIN = DOMAIN
+    MINOR_VERSION = 2
 
     def __init__(self):
         """Create a Remeha Home login flow."""
@@ -107,4 +108,4 @@ class RemehaHomeLoginFlowHandler(AbstractOAuth2FlowHandler, domain=DOMAIN):
             await self.hass.config_entries.async_reload(existing_entry.entry_id)
             return self.async_abort(reason="reauth_successful")
 
-        return self.async_create_entry(title=self.external_data["email"], data=data)
+        return self.async_create_entry(title=DEFAULT_ENTRY_TITLE, data=data)

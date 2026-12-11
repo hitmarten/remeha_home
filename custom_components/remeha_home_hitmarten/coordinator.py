@@ -1,10 +1,11 @@
 """Coordinator for fetching the Remeha Home data."""
 
 from datetime import datetime, timedelta
+from json import JSONDecodeError
 import logging
 
 import asyncio
-from aiohttp import ClientError, ClientResponseError
+from aiohttp import ClientError, ClientResponseError, ContentTypeError
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
@@ -75,15 +76,19 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         """Fetch data, keeping cloud exception details out of coordinator logs."""
         try:
-            return await self._async_fetch_data()
+            return await self._async_poll_and_prepare_data()
+        except ContentTypeError:
+            raise UpdateFailed("Cloud response did not contain JSON") from None
         except ClientResponseError as err:
             raise UpdateFailed(f"Cloud request returned HTTP {err.status}") from None
+        except TimeoutError:
+            raise TimeoutError("Cloud request timed out") from None
         except ClientError:
             raise UpdateFailed("Cloud request failed") from None
         except (KeyError, TypeError, ValueError):
             raise UpdateFailed("Unexpected cloud response") from None
 
-    async def _async_fetch_data(self):
+    async def _async_poll_and_prepare_data(self):
         try:
             async with asyncio.timeout(30):
                 data = await self.api.async_get_dashboard()
@@ -161,6 +166,8 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                             ] = producer.get("seasonalEfficiency", 0.0)
 
                     self.appliance_last_consumption_data_update[appliance_id] = now
+                except (ContentTypeError, JSONDecodeError, UnicodeDecodeError):
+                    _LOGGER.warning("Could not decode consumption response as JSON")
                 except ClientResponseError as err:
                     _LOGGER.warning(
                         "Consumption request returned HTTP %s", err.status

@@ -3,6 +3,7 @@
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 
+from aiohttp import ContentTypeError, ServerTimeoutError
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 
@@ -90,6 +91,38 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
         log_output = "\n".join(logs.output)
         self.assertIn("HTTP 500", log_output)
         self.assertNotIn(CLOUD_ERROR_MARKER, log_output)
+
+    async def test_undecodable_consumption_response_preserves_cached_data(self) -> None:
+        """Keep the last consumption readings when HTTP 200 contains the wrong content."""
+        await self.coordinator.async_refresh()
+        self.coordinator.appliance_last_consumption_data_update.clear()
+        response_error = cloud_response_error(200)
+        self.api.async_get_consumption_data_for_today.side_effect = ContentTypeError(
+            response_error.request_info, (), status=200, message=CLOUD_ERROR_MARKER
+        )
+
+        with self.assertLogs(RemehaHomeUpdateCoordinator.__module__, "WARNING") as logs:
+            await self.coordinator.async_refresh()
+
+        self.assertTrue(self.coordinator.last_update_success)
+        consumption = self.coordinator.get_by_id("test-appliance")["consumptionData"]
+        self.assertEqual(consumption["energyConsumptionCHElectric"], 2.5)
+        log_output = "\n".join(logs.output)
+        self.assertIn("Could not decode consumption response as JSON", log_output)
+        self.assertNotIn(CLOUD_ERROR_MARKER, log_output)
+
+    async def test_read_timeout_keeps_timeout_classification(self) -> None:
+        """Report a response-body timeout without forwarding raw exception text."""
+        self.api.async_get_dashboard.side_effect = ServerTimeoutError(CLOUD_ERROR_MARKER)
+
+        with self.assertLogs(RemehaHomeUpdateCoordinator.__module__, "ERROR") as logs:
+            await self.coordinator.async_refresh()
+
+        self.assertFalse(self.coordinator.last_update_success)
+        self.assertIsInstance(self.coordinator.last_exception, TimeoutError)
+        self.assertEqual(str(self.coordinator.last_exception), "Cloud request timed out")
+        self.assertIn("Timeout fetching", "\n".join(logs.output))
+        self.assertNotIn(CLOUD_ERROR_MARKER, "\n".join(logs.output))
 
     async def test_unauthorized_refresh_reports_auth_failure(self) -> None:
         """Mark expired credentials as an authentication failure for Home Assistant."""

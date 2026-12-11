@@ -12,6 +12,7 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.const import UnitOfEnergy, UnitOfTemperature, UnitOfPressure
 
 DOMAIN = "remeha_home_hitmarten"
+DEFAULT_ENTRY_TITLE = "Remeha Home"
 
 APPLIANCE_SENSOR_TYPES = [
     SensorEntityDescription(

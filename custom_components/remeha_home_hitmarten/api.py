@@ -25,7 +25,8 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 API_ORIGIN = "https://api.bdrthermea.net"
-OAUTH_ORIGIN = "https://remehalogin.bdrthermea.net"
+OAUTH_HOST = "remehalogin.bdrthermea.net"
+OAUTH_ORIGIN = f"https://{OAUTH_HOST}"
 
 
 @contextmanager
@@ -39,10 +40,10 @@ def _safe_request_errors(origin: str):
             url, err.request_info.method, CIMultiDictProxy(CIMultiDict()), url
         )
         raise ClientResponseError(request, (), status=err.status) from None
-    except ClientError:
-        raise ClientError("Cloud request failed") from None
     except TimeoutError:
         raise TimeoutError("Cloud request timed out") from None
+    except ClientError:
+        raise ClientError("Cloud request failed") from None
 
 
 class RemehaHomeAPI:
@@ -218,7 +219,7 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
         async with asyncio.timeout(60):
             # Request the login page starting a new login transaction
             response = await self._session.get(
-                "https://remehalogin.bdrthermea.net/bdrb2cprod.onmicrosoft.com/oauth2/v2.0/authorize",
+                f"{OAUTH_ORIGIN}/bdrb2cprod.onmicrosoft.com/oauth2/v2.0/authorize",
                 params={
                     "response_type": "code",
                     "client_id": "6ce007c6-0628-419e-88f4-bee2e6418eec",
@@ -252,13 +253,13 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
                 for cookie in self._session.cookie_jar
                 if (
                     cookie.key == "x-ms-cpim-csrf"
-                    and cookie["domain"] == "remehalogin.bdrthermea.net"
+                    and cookie["domain"] == OAUTH_HOST
                 )
             )
 
             # Post the user credentials to authenticate
             response = await self._session.post(
-                "https://remehalogin.bdrthermea.net/bdrb2cprod.onmicrosoft.com/B2C_1A_RPSignUpSignInNewRoomv3.1/SelfAsserted",
+                f"{OAUTH_ORIGIN}/bdrb2cprod.onmicrosoft.com/B2C_1A_RPSignUpSignInNewRoomv3.1/SelfAsserted",
                 params={
                     "tx": "StateProperties=" + state_properties,
                     "p": "B2C_1A_RPSignUpSignInNewRoomv3.1",
@@ -279,7 +280,7 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
 
             # Request the authentication complete callback
             response = await self._session.get(
-                "https://remehalogin.bdrthermea.net/bdrb2cprod.onmicrosoft.com/B2C_1A_RPSignUpSignInNewRoomv3.1/api/CombinedSigninAndSignup/confirmed",
+                f"{OAUTH_ORIGIN}/bdrb2cprod.onmicrosoft.com/B2C_1A_RPSignUpSignInNewRoomv3.1/api/CombinedSigninAndSignup/confirmed",
                 params={
                     "rememberMe": "false",
                     "csrf_token": csrf_token,
@@ -322,7 +323,7 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
     async def _async_request_new_token(self, grant_params):
         """Call the OAuth2 token endpoint with specific grant paramters."""
         async with asyncio.timeout(30), self._session.post(
-            "https://remehalogin.bdrthermea.net/bdrb2cprod.onmicrosoft.com/oauth2/v2.0/token?p=B2C_1A_RPSignUpSignInNewRoomV3.1",
+            f"{OAUTH_ORIGIN}/bdrb2cprod.onmicrosoft.com/oauth2/v2.0/token?p=B2C_1A_RPSignUpSignInNewRoomV3.1",
             data=grant_params,
             allow_redirects=True,
         ) as response:
