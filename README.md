@@ -75,6 +75,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 The tests use mocked API responses and run without a Remeha account or thermostat. To apply Ruff's automatic fixes, run `scripts/lint --fix`.
+CI runs the suite against the pinned Home Assistant version and the official stable Home Assistant container.
 
 For manual Home Assistant testing, run `scripts/develop` and open `http://localhost:8123`. This instance uses the repository's `config/` directory.
 

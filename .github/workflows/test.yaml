@@ -25,3 +25,21 @@ jobs:
 
       - name: "Run tests"
         run: python3 -m unittest discover -s tests -v
+
+  stable-home-assistant:
+    name: "Offline integration tests (stable Home Assistant)"
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 10
+    steps:
+      - name: "Checkout the repository"
+        uses: "actions/checkout@v4.1.0"
+
+      - name: "Run tests in the stable Home Assistant container"
+        run: |
+          docker run --rm --pull always --network none \
+            --mount "type=bind,source=$PWD,target=/workspace,readonly" \
+            --workdir /workspace --entrypoint /bin/sh \
+            ghcr.io/home-assistant/home-assistant:stable -ec '
+              python3 -m homeassistant --version
+              python3 -B -m unittest discover -s tests -v
+            '
