@@ -218,12 +218,11 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set new preset mode."""
-        _LOGGER.debug("Setting preset mode to %s", preset_mode)
-
         if preset_mode not in PRESET_MODE_TO_PRESET_INDEX:
-            _LOGGER.error("Trying to set unknown preset mode %s", preset_mode)
+            _LOGGER.error("Trying to set an unknown preset mode")
             return
 
+        _LOGGER.debug("Setting preset mode to %s", preset_mode)
         target_preset = PRESET_MODE_TO_PRESET_INDEX[preset_mode]
         previous_hvac_mode = self.hvac_mode
 

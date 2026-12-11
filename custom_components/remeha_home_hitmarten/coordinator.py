@@ -1,10 +1,11 @@
 """Coordinator for fetching the Remeha Home data."""
 
 from datetime import datetime, timedelta
+from json import JSONDecodeError
 import logging
 
 import asyncio
-from aiohttp.client_exceptions import ClientResponseError
+from aiohttp import ClientError, ClientResponseError, ContentTypeError
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
@@ -73,29 +74,38 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self.appliance_last_consumption_data_update = {}
 
     async def _async_update_data(self):
-        """Fetch data from API endpoint.
-
-        This is the place to pre-process the data to lookup tables
-        so entities can quickly look up their data.
-        """
+        """Fetch data, keeping cloud exception details out of coordinator logs."""
         try:
-            # Note: asyncio.TimeoutError and aiohttp.ClientError are already
-            # handled by the data update coordinator.
+            return await self._async_poll_and_prepare_data()
+        except ContentTypeError:
+            raise UpdateFailed("Cloud response did not contain JSON") from None
+        except ClientResponseError as err:
+            raise UpdateFailed(f"Cloud request returned HTTP {err.status}") from None
+        except TimeoutError:
+            raise TimeoutError("Cloud request timed out") from None
+        except ClientError:
+            raise UpdateFailed("Cloud request failed") from None
+        except (KeyError, TypeError, ValueError):
+            raise UpdateFailed("Unexpected cloud response") from None
+
+    async def _async_poll_and_prepare_data(self):
+        try:
             async with asyncio.timeout(30):
                 data = await self.api.async_get_dashboard()
-                _LOGGER.debug("Requested dashboard information: %s", data)
         except ClientResponseError as err:
             # Raising ConfigEntryAuthFailed will cancel future updates
             # and start a config flow with SOURCE_REAUTH (async_step_reauth)
             if err.status == 401:
-                raise ConfigEntryAuthFailed from err
+                raise ConfigEntryAuthFailed("Dashboard request returned HTTP 401") from None
+            raise
 
-            raise UpdateFailed from err
+        appliances = data["appliances"]
+        _LOGGER.debug("Dashboard appliance count is %s", len(appliances))
 
         # Save the current time for appliance usage data updates
         now = datetime.now()
 
-        for appliance in data["appliances"]:
+        for appliance in appliances:
             appliance_id = appliance["applianceId"]
             self.items[appliance_id] = appliance
 
@@ -106,11 +116,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                         appliance_id
                     )
                 )
-                _LOGGER.debug(
-                    "Requested technical information for appliance %s: %s",
-                    appliance_id,
-                    self.technical_info[appliance_id],
-                )
+                _LOGGER.debug("Technical information request succeeded")
 
             # Only update appliance usage data every 15 minutes
             if (appliance_id not in self.appliance_last_consumption_data_update) or (
@@ -123,20 +129,14 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                             appliance_id
                         )
                     )
-                    _LOGGER.debug(
-                        "Requested consumption data for appliance %s: %s",
-                        appliance_id,
-                        consumption_data,
-                    )
-
-                    if len(consumption_data["data"]) > 0:
+                    records = consumption_data["data"]
+                    _LOGGER.debug("Consumption record count is %s", len(records))
+                    if records:
                         self.appliance_consumption_data[appliance_id] = (
-                            consumption_data["data"][0]
+                            records[0]
                         )
                     else:
-                        _LOGGER.warning(
-                            "No consumption data found for appliance %s", appliance_id
-                        )
+                        _LOGGER.warning("Consumption request returned no records")
                         self.appliance_consumption_data[appliance_id] = (
                             APPLIANCE_CONSUMPTION_DEFAULT_DATA
                         )
@@ -166,11 +166,11 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                             ] = producer.get("seasonalEfficiency", 0.0)
 
                     self.appliance_last_consumption_data_update[appliance_id] = now
+                except (ContentTypeError, JSONDecodeError, UnicodeDecodeError):
+                    _LOGGER.warning("Could not decode consumption response as JSON")
                 except ClientResponseError as err:
                     _LOGGER.warning(
-                        "Failed to request consumption data for appliance %s: %s",
-                        appliance_id,
-                        err,
+                        "Consumption request returned HTTP %s", err.status
                     )
 
             # Get the cached consumption data for the appliance or use default values
@@ -197,17 +197,14 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
 
                 if len(gateways) > 1:
                     _LOGGER.warning(
-                        "Appliance %s has more than one gateway, using technical information from the first one",
-                        appliance_id,
+                        "Found %s gateways, using technical information from the first one",
+                        len(gateways),
                     )
 
                 if len(gateways) > 0:
                     gateway_info = gateways[0]
                 else:
-                    _LOGGER.warning(
-                        "Appliance %s has no gateways, using unknown values",
-                        appliance_id,
-                    )
+                    _LOGGER.warning("No gateways found, using unknown values")
                     gateway_info = {
                         "name": "Unknown",
                         "hardwareVersion": "Unknown",

@@ -54,6 +54,8 @@ If you previously installed this fork manually in `custom_components/remeha_home
 1. Click "Next"
 1. Enjoy
 
+New entries are titled **Remeha Home**. During upgrade, Home Assistant renames older entries whose title is a standalone email address to **Remeha Home**.
+
 ## API documentation
 For information on the Remeha Home API see [API documentation](documentation/api.md).
 

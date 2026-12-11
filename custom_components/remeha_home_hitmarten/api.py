@@ -1,6 +1,7 @@
 """API for Remeha Home bound to Home Assistant OAuth."""
 
 import base64
+from contextlib import contextmanager
 import datetime
 import hashlib
 import json
@@ -9,7 +10,9 @@ import secrets
 import urllib
 
 import asyncio
-from aiohttp import ClientSession
+from aiohttp import ClientError, ClientResponseError, ClientSession, RequestInfo
+from multidict import CIMultiDict, CIMultiDictProxy
+from yarl import URL
 
 from homeassistant.helpers.config_entry_oauth2_flow import (
     AbstractOAuth2Implementation,
@@ -20,6 +23,27 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
+
+API_ORIGIN = "https://api.bdrthermea.net"
+OAUTH_HOST = "remehalogin.bdrthermea.net"
+OAUTH_ORIGIN = f"https://{OAUTH_HOST}"
+
+
+@contextmanager
+def _safe_request_errors(origin: str):
+    """Keep HTTP status available without exposing request or response details."""
+    try:
+        yield
+    except ClientResponseError as err:
+        url = URL(origin)
+        request = RequestInfo(
+            url, err.request_info.method, CIMultiDictProxy(CIMultiDict()), url
+        )
+        raise ClientResponseError(request, (), status=err.status) from None
+    except TimeoutError:
+        raise TimeoutError("Cloud request timed out") from None
+    except ClientError:
+        raise ClientError("Cloud request failed") from None
 
 
 class RemehaHomeAPI:
@@ -41,15 +65,18 @@ class RemehaHomeAPI:
 
     async def _async_api_request(self, method: str, path: str, **kwargs):
         headers = kwargs.pop("headers", {})
-        return await self._oauth_session.async_request(
-            method,
-            "https://api.bdrthermea.net/Mobile/api" + path,
-            **kwargs,
-            headers={
-                **headers,
-                "Ocp-Apim-Subscription-Key": "df605c5470d846fc91e848b1cc653ddf",
-            },
-        )
+        with _safe_request_errors(API_ORIGIN):
+            response = await self._oauth_session.async_request(
+                method,
+                f"{API_ORIGIN}/Mobile/api{path}",
+                **kwargs,
+                headers={
+                    **headers,
+                    "Ocp-Apim-Subscription-Key": "df605c5470d846fc91e848b1cc653ddf",
+                },
+            )
+            response.raise_for_status()
+            return response
 
     async def async_get_dashboard(self) -> dict:
         """Return the Remeha Home dashboard JSON."""
@@ -58,71 +85,64 @@ class RemehaHomeAPI:
         response = await self._async_api_request(
             "GET", f"/homes/dashboard?t={timestamp}"
         )
-        response.raise_for_status()
         return await response.json()
 
     async def async_set_manual(self, climate_zone_id: str, setpoint: float):
         """Set a climate zone to manual mode with a specific temperature setpoint."""
-        response = await self._async_api_request(
+        await self._async_api_request(
             "POST",
             f"/climate-zones/{climate_zone_id}/modes/manual",
             json={
                 "roomTemperatureSetPoint": setpoint,
             },
         )
-        response.raise_for_status()
 
     async def async_set_schedule(self, climate_zone_id: str, heating_program_id: int):
         """Set a climate zone to schedule mode.
 
         The supplied heating program id should match the current heating program id.
         """
-        response = await self._async_api_request(
+        await self._async_api_request(
             "POST",
             f"/climate-zones/{climate_zone_id}/modes/schedule",
             json={
                 "heatingProgramId": heating_program_id,
             },
         )
-        response.raise_for_status()
 
     async def async_set_temporary_override(self, climate_zone_id: str, setpoint: float):
         """Set a temporary temperature override for the current schedule in a climate zone."""
-        response = await self._async_api_request(
+        await self._async_api_request(
             "POST",
             f"/climate-zones/{climate_zone_id}/modes/temporary-override",
             json={
                 "roomTemperatureSetPoint": setpoint,
             },
         )
-        response.raise_for_status()
 
     async def async_set_off(self, climate_zone_id: str):
         """Set a climate zone to off."""
-        response = await self._async_api_request(
+        await self._async_api_request(
             "POST",
             f"/climate-zones/{climate_zone_id}/modes/anti-frost",
         )
-        response.raise_for_status()
 
     async def async_activate_heating_time_program(
         self, climate_zone_id: str, time_program_id: int
     ):
         """Set a climate zone to schedule mode with a specific time program."""
-        response = await self._async_api_request(
+        await self._async_api_request(
             "POST",
             f"/climate-zones/{climate_zone_id}/time-programs/heating/{time_program_id}/activate",
         )
-        response.raise_for_status()
 
     async def async_set_fireplace_mode(self, climate_zone_id: str, enabled: bool):
         """Set fireplace mode for a climate zone."""
-        response = await self._async_api_request(
+        await self._async_api_request(
             "POST",
             f"/climate-zones/{climate_zone_id}/modes/fireplacemode",
             json={"fireplaceModeActive": enabled},
         )
-        response.raise_for_status()
 
     async def async_get_appliance_technical_information(
         self, appliance_id: str
@@ -132,7 +152,6 @@ class RemehaHomeAPI:
             "GET",
             f"/appliances/{appliance_id}/technicaldetails",
         )
-        response.raise_for_status()
         return await response.json()
 
     async def async_get_consumption_data_for_today(self, appliance_id: str) -> dict:
@@ -149,12 +168,15 @@ class RemehaHomeAPI:
             "GET",
             f"/appliances/{appliance_id}/energyconsumption/daily?startDate={today_string}&endDate={end_of_today_string}",
         )
-        response.raise_for_status()
         return await response.json()
 
 
 class RemehaHomeAuthFailed(Exception):
     """Error to indicate that authentication failed."""
+
+
+class RemehaHomeInvalidToken(ValueError):
+    """The token response could not be used by Home Assistant."""
 
 
 class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
@@ -176,6 +198,10 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
 
     async def async_resolve_external_data(self, external_data) -> dict:
         """Resolve external data to tokens."""
+        with _safe_request_errors(OAUTH_ORIGIN):
+            return await self._async_sign_in(external_data)
+
+    async def _async_sign_in(self, external_data) -> dict:
         email = external_data["email"]
         password = external_data["password"]
 
@@ -193,7 +219,7 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
         async with asyncio.timeout(60):
             # Request the login page starting a new login transaction
             response = await self._session.get(
-                "https://remehalogin.bdrthermea.net/bdrb2cprod.onmicrosoft.com/oauth2/v2.0/authorize",
+                f"{OAUTH_ORIGIN}/bdrb2cprod.onmicrosoft.com/oauth2/v2.0/authorize",
                 params={
                     "response_type": "code",
                     "client_id": "6ce007c6-0628-419e-88f4-bee2e6418eec",
@@ -227,13 +253,13 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
                 for cookie in self._session.cookie_jar
                 if (
                     cookie.key == "x-ms-cpim-csrf"
-                    and cookie["domain"] == "remehalogin.bdrthermea.net"
+                    and cookie["domain"] == OAUTH_HOST
                 )
             )
 
             # Post the user credentials to authenticate
             response = await self._session.post(
-                "https://remehalogin.bdrthermea.net/bdrb2cprod.onmicrosoft.com/B2C_1A_RPSignUpSignInNewRoomv3.1/SelfAsserted",
+                f"{OAUTH_ORIGIN}/bdrb2cprod.onmicrosoft.com/B2C_1A_RPSignUpSignInNewRoomv3.1/SelfAsserted",
                 params={
                     "tx": "StateProperties=" + state_properties,
                     "p": "B2C_1A_RPSignUpSignInNewRoomv3.1",
@@ -254,7 +280,7 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
 
             # Request the authentication complete callback
             response = await self._session.get(
-                "https://remehalogin.bdrthermea.net/bdrb2cprod.onmicrosoft.com/B2C_1A_RPSignUpSignInNewRoomv3.1/api/CombinedSigninAndSignup/confirmed",
+                f"{OAUTH_ORIGIN}/bdrb2cprod.onmicrosoft.com/B2C_1A_RPSignUpSignInNewRoomv3.1/api/CombinedSigninAndSignup/confirmed",
                 params={
                     "rememberMe": "false",
                     "csrf_token": csrf_token,
@@ -287,7 +313,8 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
             "refresh_token": token["refresh_token"],
             "client_id": "6ce007c6-0628-419e-88f4-bee2e6418eec",
         }
-        return await self._async_request_new_token(grant_params)
+        with _safe_request_errors(OAUTH_ORIGIN):
+            return await self._async_request_new_token(grant_params)
 
     async def async_generate_authorize_url(self, flow_id: str) -> str:
         """Generate a url for the user to authorize."""
@@ -296,7 +323,7 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
     async def _async_request_new_token(self, grant_params):
         """Call the OAuth2 token endpoint with specific grant paramters."""
         async with asyncio.timeout(30), self._session.post(
-            "https://remehalogin.bdrthermea.net/bdrb2cprod.onmicrosoft.com/oauth2/v2.0/token?p=B2C_1A_RPSignUpSignInNewRoomV3.1",
+            f"{OAUTH_ORIGIN}/bdrb2cprod.onmicrosoft.com/oauth2/v2.0/token?p=B2C_1A_RPSignUpSignInNewRoomV3.1",
             data=grant_params,
             allow_redirects=True,
         ) as response:
@@ -304,14 +331,14 @@ class RemehaHomeOAuth2Implementation(AbstractOAuth2Implementation):
             #       problem has not been found, but this workaround allows you to reauthenticate at least. Otherwise
             #       Home Assitant would get stuck on refreshing the token forever.
             if response.status == 400:
-                response_json = await response.json()
-                _LOGGER.error(
-                    "OAuth2 token request returned '400 Bad Request': %s",
-                    response_json["error_description"],
-                )
-                raise ConfigEntryAuthFailed
+                _LOGGER.error("OAuth token request returned HTTP %s", response.status)
+                raise ConfigEntryAuthFailed("OAuth token request rejected")
 
             response.raise_for_status()
-            response_json = await response.json()
+            try:
+                token = await response.json()
+                token["expires_in"] = int(token["expires_in"])
+            except (KeyError, OverflowError, TypeError, ValueError):
+                raise RemehaHomeInvalidToken("Invalid OAuth token response") from None
 
-        return response_json
+        return token

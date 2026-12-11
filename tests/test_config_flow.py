@@ -14,10 +14,12 @@ from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 
 from custom_components.remeha_home_hitmarten.api import (
     RemehaHomeAuthFailed,
+    RemehaHomeInvalidToken,
     RemehaHomeOAuth2Implementation,
 )
 from custom_components.remeha_home_hitmarten.const import DOMAIN
 from remeha_fixtures import (
+    CLOUD_ERROR_MARKER,
     HomeAssistantTestCase,
     dashboard_unauthorized_error,
     load_fixture,
@@ -72,13 +74,28 @@ class ConfigFlowTest(HomeAssistantTestCase):
         entry = result["result"]
         self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [entry])
         self.assertEqual(entry.state, ConfigEntryState.LOADED)
-        self.assertEqual(entry.title, self.auth_fixture["login"][CONF_EMAIL])
+        self.assertEqual(entry.title, "Remeha Home")
+        self.assertEqual(entry.minor_version, 2)
         self.assertEqual(entry.data["auth_implementation"], DOMAIN)
         initial_token = self.auth_fixture["initial_token"]
         self.assertEqual(entry.data["token"]["access_token"], initial_token["access_token"])
         self.assertNotIn(CONF_PASSWORD, entry.data)
         self.exchange_token.assert_awaited_once_with(ANY, self.auth_fixture["login"])
         self.api.async_get_dashboard.assert_awaited_once_with()
+
+    async def test_first_poll_failure_omits_email_from_setup_logs(self) -> None:
+        """Keep the login email out of Home Assistant's setup warnings."""
+        self.api.async_get_dashboard.side_effect = dashboard_unauthorized_error()
+
+        with self.assertLogs(level="DEBUG") as logs:
+            result = await self.async_sign_in()
+            await self.hass.async_block_till_done()
+
+        self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
+        log_output = "\n".join(logs.output)
+        self.assertIn("could not authenticate", log_output)
+        self.assertNotIn(self.auth_fixture["login"][CONF_EMAIL], log_output)
+        self.assertNotIn(CLOUD_ERROR_MARKER, log_output)
 
     async def test_sign_in_rejects_bad_credentials(self) -> None:
         """Rejected credentials return the auth form with an error."""
@@ -91,6 +108,17 @@ class ConfigFlowTest(HomeAssistantTestCase):
         self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [])
         self.api_factory.assert_not_called()
 
+    async def test_sign_in_rejects_invalid_token_without_logging_details(self) -> None:
+        """Report an invalid token response without writing its contents."""
+        self.exchange_token.side_effect = RemehaHomeInvalidToken("synthetic-oauth-token")
+        with self.assertLogs(f"custom_components.{DOMAIN}", "ERROR") as logs:
+            result = await self.async_sign_in()
+
+        self.assertEqual(result["type"], FlowResultType.ABORT)
+        self.assertEqual(result["reason"], "oauth_error")
+        self.assertIn("Invalid OAuth token response", "\n".join(logs.output))
+        self.assertNotIn("synthetic-oauth-token", "\n".join(logs.output))
+
     async def test_reauth_after_unauthorized_refresh_updates_entry(self) -> None:
         """A 401 starts reauth, which updates the existing entry and resumes polling."""
         result = await self.async_sign_in()
@@ -100,8 +128,19 @@ class ConfigFlowTest(HomeAssistantTestCase):
 
         self.api.async_get_dashboard.side_effect = dashboard_unauthorized_error()
         coordinator = self.hass.data[DOMAIN][entry.entry_id]["coordinator"]
-        await coordinator.async_refresh()
-        await self.hass.async_block_till_done()
+        with self.assertLogs(f"custom_components.{DOMAIN}", "DEBUG") as logs:
+            await coordinator.async_refresh()
+            await self.hass.async_block_till_done()
+
+        log_output = "\n".join(logs.output)
+        self.assertIn("Starting reauthentication", log_output)
+        for marker in (
+            CLOUD_ERROR_MARKER,
+            self.auth_fixture["login"][CONF_EMAIL],
+            self.auth_fixture["login"][CONF_PASSWORD],
+            self.auth_fixture["initial_token"]["access_token"],
+        ):
+            self.assertNotIn(marker, log_output)
 
         reauth_flows = self.flow.async_progress_by_handler(DOMAIN)
         self.assertEqual(len(reauth_flows), 1)

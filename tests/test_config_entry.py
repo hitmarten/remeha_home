@@ -1,15 +1,82 @@
 """Load the integration in Home Assistant with a simulated appliance."""
 
 from inspect import signature
+import json
 from types import MappingProxyType
 
 from homeassistant.components.climate.const import ATTR_CURRENT_TEMPERATURE
 from homeassistant.config_entries import SOURCE_USER, ConfigEntry, ConfigEntryState
 from homeassistant.const import ATTR_TEMPERATURE, STATE_UNAVAILABLE
 from homeassistant.helpers import device_registry, entity_registry
+from homeassistant.loader import async_get_integration
 
 from custom_components.remeha_home_hitmarten.const import DOMAIN
-from remeha_fixtures import HomeAssistantTestCase, mock_remeha_api
+from remeha_fixtures import (
+    CLOUD_ERROR_MARKER,
+    HomeAssistantTestCase,
+    cloud_response_error,
+    dashboard_unauthorized_error,
+    mock_remeha_api,
+)
+
+
+def make_config_entry(title: str, *, minor_version: int) -> ConfigEntry:
+    """Create an entry with synthetic credentials for either supported version."""
+    entry_kwargs = {}
+    if "subentries_data" in signature(ConfigEntry).parameters:
+        entry_kwargs["subentries_data"] = None
+    return ConfigEntry(
+        domain=DOMAIN,
+        title=title,
+        data={
+            "auth_implementation": DOMAIN,
+            "token": {"access_token": "synthetic-access-token"},
+        },
+        options={},
+        source=SOURCE_USER,
+        unique_id=DOMAIN,
+        version=1,
+        minor_version=minor_version,
+        discovery_keys=MappingProxyType({}),
+        **entry_kwargs,
+    )
+
+
+class ConfigEntryMigrationTest(HomeAssistantTestCase):
+    """Exercise legacy title migration before Home Assistant polls the API."""
+
+    async def test_migration_removes_email_title_before_setup_failure(self) -> None:
+        """A first-poll auth failure logs the migrated title."""
+        email = "synthetic-account@example.invalid"
+        entry = make_config_entry(email, minor_version=1)
+        original_data = dict(entry.data)
+        entry_id = entry.entry_id
+        self.api.async_get_dashboard.side_effect = dashboard_unauthorized_error()
+
+        with self.assertLogs(level="DEBUG") as logs:
+            await self.hass.config_entries.async_add(entry)
+            await self.hass.async_block_till_done()
+
+        self.assertEqual(entry.title, "Remeha Home")
+        self.assertEqual((entry.version, entry.minor_version), (1, 2))
+        self.assertEqual(entry.entry_id, entry_id)
+        self.assertEqual(entry.data, original_data)
+        self.assertEqual(entry.unique_id, DOMAIN)
+        log_output = "\n".join(logs.output)
+        self.assertIn("could not authenticate", log_output)
+        self.assertNotIn(email, log_output)
+        self.assertNotIn(CLOUD_ERROR_MARKER, log_output)
+        self.api.async_get_dashboard.assert_awaited_once_with()
+
+    async def test_migration_preserves_custom_title(self) -> None:
+        """Names that are not standalone email addresses survive migration."""
+        entry = make_config_entry("Heat pump @ home", minor_version=1)
+        await self.hass.config_entries.async_add(entry)
+        await self.hass.async_block_till_done()
+
+        self.assertEqual(entry.title, "Heat pump @ home")
+        self.assertEqual(entry.minor_version, 2)
+        self.assertEqual(entry.state, ConfigEntryState.LOADED)
 
 
 class ConfigEntryTest(HomeAssistantTestCase):
@@ -19,20 +86,8 @@ class ConfigEntryTest(HomeAssistantTestCase):
         """Load a preconfigured entry in Home Assistant."""
         await super().asyncSetUp()
 
-        entry_kwargs = {}
-        if "subentries_data" in signature(ConfigEntry).parameters:
-            entry_kwargs["subentries_data"] = None
-        self.entry = ConfigEntry(
-            domain=DOMAIN,
-            title="Test Remeha Home",
-            data={"auth_implementation": DOMAIN, "token": {}},
-            options={},
-            source=SOURCE_USER,
-            unique_id=DOMAIN,
-            version=1,
-            minor_version=1,
-            discovery_keys=MappingProxyType({}),
-            **entry_kwargs,
+        self.entry = make_config_entry(
+            "synthetic-account@example.invalid", minor_version=2
         )
         hass = self.hass
         await hass.config_entries.async_add(self.entry)
@@ -87,6 +142,51 @@ class ConfigEntryTest(HomeAssistantTestCase):
         self.assertEqual(appliance.model, "Test Heat Pump")
         self.assertEqual(climate_zone.model, "Test Gateway")
         self.assertEqual(hot_water_zone.via_device_id, appliance.id)
+
+    async def test_diagnostics_exports_only_cached_aggregate_data(self) -> None:
+        """Load diagnostics through Home Assistant and serialize its allowlisted fields."""
+        integration = await async_get_integration(self.hass, DOMAIN)
+        diagnostics = await integration.async_get_platform("diagnostics")
+        export = await diagnostics.async_get_config_entry_diagnostics(self.hass, self.entry)
+
+        self.assertEqual(
+            export,
+            {
+                "integration_version": integration.manifest["version"],
+                "last_update_success": True,
+                "appliance_count": 1,
+                "climate_zone_count": 1,
+                "hot_water_zone_count": 1,
+            },
+        )
+        serialized = json.dumps(export)
+        for marker in (
+            self.entry.title,
+            self.entry.data["token"]["access_token"],
+            "Test Home",
+            "Test Climate Zone",
+            "Test Hot Water Zone",
+            "test-appliance",
+            "test-climate-zone",
+            "test-hot-water-zone",
+            "synthetic-gateway-serial",
+            "synthetic-consumption-key",
+        ):
+            self.assertNotIn(marker, serialized)
+        self.api.async_get_dashboard.assert_awaited_once_with()
+        self.api.async_get_appliance_technical_information.assert_awaited_once_with("test-appliance")
+        self.api.async_get_consumption_data_for_today.assert_awaited_once_with("test-appliance")
+
+        self.api.async_get_dashboard.side_effect = cloud_response_error(503)
+        coordinator = self.hass.data[DOMAIN][self.entry.entry_id]["coordinator"]
+        with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "ERROR"):
+            await coordinator.async_refresh()
+
+        self.assertEqual(
+            await diagnostics.async_get_config_entry_diagnostics(self.hass, self.entry),
+            {**export, "last_update_success": False},
+        )
+        self.assertEqual(self.api.async_get_dashboard.await_count, 2)
 
     async def test_config_entry_reload_and_unload(self) -> None:
         """Reload with a fresh API client, then leave restored states on unload."""

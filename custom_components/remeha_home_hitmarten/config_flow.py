@@ -10,8 +10,12 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.config_entry_oauth2_flow import AbstractOAuth2FlowHandler
 
-from .const import DOMAIN
-from .api import RemehaHomeAuthFailed, RemehaHomeOAuth2Implementation
+from .const import DEFAULT_ENTRY_TITLE, DOMAIN
+from .api import (
+    RemehaHomeAuthFailed,
+    RemehaHomeInvalidToken,
+    RemehaHomeOAuth2Implementation,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -20,6 +24,7 @@ class RemehaHomeLoginFlowHandler(AbstractOAuth2FlowHandler, domain=DOMAIN):
     """Config flow to handle RemehaHome authentication."""
 
     DOMAIN = DOMAIN
+    MINOR_VERSION = 2
 
     def __init__(self):
         """Create a Remeha Home login flow."""
@@ -33,7 +38,7 @@ class RemehaHomeLoginFlowHandler(AbstractOAuth2FlowHandler, domain=DOMAIN):
 
     async def async_step_reauth(self, user_input=None):
         """Perform reauth upon an API authentication error."""
-        _LOGGER.debug("reauth %s", user_input)
+        _LOGGER.debug("Starting reauthentication")
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(self, user_input=None):
@@ -76,6 +81,9 @@ class RemehaHomeLoginFlowHandler(AbstractOAuth2FlowHandler, domain=DOMAIN):
                 return await self.async_step_creation()
             except RemehaHomeAuthFailed:
                 errors["base"] = "failed_to_authenticate"
+            except RemehaHomeInvalidToken:
+                _LOGGER.error("Invalid OAuth token response")
+                return self.async_abort(reason="oauth_error")
 
         if user_input is None or errors:
             return self.async_show_form(
@@ -100,4 +108,4 @@ class RemehaHomeLoginFlowHandler(AbstractOAuth2FlowHandler, domain=DOMAIN):
             await self.hass.config_entries.async_reload(existing_entry.entry_id)
             return self.async_abort(reason="reauth_successful")
 
-        return self.async_create_entry(title=self.external_data["email"], data=data)
+        return self.async_create_entry(title=DEFAULT_ENTRY_TITLE, data=data)
