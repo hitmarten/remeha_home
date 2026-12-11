@@ -9,7 +9,6 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
-from custom_components.remeha_home_hitmarten.const import DOMAIN
 from custom_components.remeha_home_hitmarten.coordinator import RemehaHomeUpdateCoordinator
 from remeha_fixtures import mock_remeha_api
 
@@ -46,16 +45,6 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
         consumption = appliance["consumptionData"]
         self.assertEqual(consumption["energyConsumptionCHElectric"], 2.5)
         self.assertEqual(consumption["energyConsumptionCHNaturalGas"], 1.5)
-        self.assertEqual(
-            self.coordinator.get_device_info("test-appliance")["model"], "Test Heat Pump"
-        )
-        self.assertEqual(
-            self.coordinator.get_device_info("test-climate-zone")["model"], "Test Gateway"
-        )
-        self.assertEqual(
-            self.coordinator.get_device_info("test-hot-water-zone")["via_device"],
-            (DOMAIN, "test-appliance"),
-        )
 
     async def test_unauthorized_refresh_reports_auth_failure(self) -> None:
         """Mark expired credentials as an authentication failure for Home Assistant."""

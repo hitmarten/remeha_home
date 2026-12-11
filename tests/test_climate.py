@@ -51,5 +51,6 @@ class ClimateTemperatureTest(IsolatedAsyncioTestCase):
 
         await self.entity.async_set_temperature(**{ATTR_TEMPERATURE: 21.5})
 
+        self.assertIsNone(self.entity.native_target_temperature)
         self.assertEqual(self.api.mock_calls, [])
         self.coordinator.async_request_refresh.assert_not_called()
