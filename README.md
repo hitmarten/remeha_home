@@ -24,6 +24,7 @@ You can simply log in using the credentials that you would use in the respective
 - Each hot water zone exposes:
     - The water temperature, if the appliance measures it
     - A [water heater](https://www.home-assistant.io/integrations/water_heater/) with Schedule, Comfort and Eco modes, if the zone reports its controls. The target temperature belongs to the active setpoint, Comfort or Eco, and changing it keeps the current mode. A combi has no Eco setpoint and always uses its Comfort temperature.
+    - A Boost switch, if the appliance supports it. Remeha sets the duration, and the `remaining_minutes` attribute shows the time left when reported. Boost can only start in Schedule mode. Turning it off resumes the schedule. The water heater keeps showing Schedule during a boost.
 - Each appliance (CV-ketel) exposes the following sensors:
     - The water pressure
     - Daily energy consumed and delivered, including electricity and natural gas where reported (disabled by default)

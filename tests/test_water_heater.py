@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from datetime import UTC, datetime
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
@@ -29,9 +30,9 @@ class HotWaterTestCase(HomeAssistantTestCase):
         await self.hass.config_entries.async_add(entry)
         await self.hass.async_block_till_done()
         self.coordinator = self.hass.data[DOMAIN][entry.entry_id]["coordinator"]
-        self.poll = deepcopy(dashboard)
-        self.polled_zone = self.poll["appliances"][0]["hotWaterZones"][0]
-        self.api.async_get_dashboard.return_value = self.poll
+        next_dashboard = deepcopy(dashboard)
+        self.polled_zone = next_dashboard["appliances"][0]["hotWaterZones"][0]
+        self.api.async_get_dashboard.side_effect = lambda: deepcopy(next_dashboard)
         self.api.reset_mock()
 
     def entity_id(self, platform: str, suffix: str = "") -> str | None:
@@ -165,6 +166,98 @@ class WaterHeaterTest(HotWaterTestCase):
         self.assert_heater("schedule", 55, (40, 65))
         zone = self.coordinator.get_by_id(ZONE_ID)
         self.assertEqual(zone, self.polled_zone)
+
+
+class BoostSwitchTest(HotWaterTestCase):
+    """Start and stop a boost through the Home Assistant switch services."""
+
+    async def call(self, service: str) -> None:
+        """Wait for a switch service to finish."""
+        await self.hass.services.async_call(
+            "switch", service, {ATTR_ENTITY_ID: self.entity_id("switch", "_boost")}, blocking=True
+        )
+
+    def assert_boost(self, switch: str, heater: str, minutes: int | None = None) -> None:
+        """Check the switch, its remaining time and the mode of the water heater."""
+        state = self.hass.states.get(self.entity_id("switch", "_boost"))
+        self.assertEqual(state.state, switch)
+        self.assertEqual(state.attributes.get("remaining_minutes"), minutes)
+        self.assertEqual(self.hass.states.get(self.entity_id("water_heater")).state, heater)
+
+    async def check_start_and_stop(self, kind: str) -> None:
+        """Start from the schedule, show the remaining time and return to the schedule."""
+        await self.load_zone(kind)
+        await self.call("turn_off")
+        self.assertEqual(self.api.mock_calls, [])
+
+        self.polled_zone.update(
+            dhwZoneMode="Boost", boostModeEndTime="2026-10-22T13:11:59.2692621Z"
+        )
+        now = datetime(2026, 10, 22, 12, 42, 30, tzinfo=UTC)
+        with patch(f"custom_components.{DOMAIN}.switch.dt_util.utcnow", return_value=now):
+            await self.call("turn_on")
+            self.assert_boost("on", "schedule", 30)
+        self.api.async_set_hot_water_mode.assert_awaited_once_with(ZONE_ID, "boost")
+
+        self.api.reset_mock()
+        await self.call("turn_on")
+        self.assertEqual(self.api.mock_calls, [])
+        self.polled_zone.update(dhwZoneMode="Scheduling", boostModeEndTime=None)
+        await self.call("turn_off")
+        self.api.async_set_hot_water_mode.assert_awaited_once_with(ZONE_ID, "schedule")
+        # The requested refresh waits because another one just ran.
+        await self.coordinator.async_refresh()
+        self.assert_boost("off", "schedule")
+
+    async def test_tank_start_and_stop(self) -> None:
+        """Boost a tank."""
+        await self.check_start_and_stop("tank")
+
+    async def test_combi_start_and_stop(self) -> None:
+        """Boost a combi."""
+        await self.check_start_and_stop("combi")
+
+    async def test_unreported_end_time(self) -> None:
+        """Omit the remaining time when the cloud has no end time."""
+        await self.load_zone("tank", dhwZoneMode="Boost")
+        for end_time in (None, "0001-01-01T00:00:00Z"):
+            with self.subTest(end_time=end_time):
+                self.polled_zone.update(dhwZoneMode="Boost", boostModeEndTime=end_time)
+                await self.coordinator.async_refresh()
+                self.assert_boost("on", "schedule")
+
+    async def test_start_outside_schedule(self) -> None:
+        """Reject a boost from Comfort or Eco without a cloud request."""
+        await self.load_zone("tank")
+        for mode, heater in (("ContinuousComfort", "comfort"), ("Off", "eco")):
+            with self.subTest(mode=mode):
+                self.polled_zone["dhwZoneMode"] = mode
+                await self.coordinator.async_refresh()
+                with self.assertRaises(ServiceValidationError):
+                    await self.call("turn_on")
+                self.api.async_set_hot_water_mode.assert_not_called()
+                self.assert_boost("off", heater)
+
+    async def test_rejected_start_and_stop(self) -> None:
+        """Keep the confirmed state when the cloud rejects a boost request."""
+        await self.load_zone("tank")
+        self.api.async_set_hot_water_mode.side_effect = ConnectionError()
+        for mode, service, state in (
+            ("Scheduling", "turn_on", "off"),
+            ("Boost", "turn_off", "on"),
+        ):
+            with self.subTest(service=service):
+                self.polled_zone["dhwZoneMode"] = mode
+                await self.coordinator.async_refresh()
+                with self.assertRaises(ConnectionError):
+                    await self.call(service)
+                self.assert_boost(state, "schedule")
+
+    async def test_unsupported_zone(self) -> None:
+        """Offer no Boost switch without the capability."""
+        await self.load_zone("tank", capabilityBoostMode=False)
+        self.assertIsNone(self.entity_id("switch", "_boost"))
+        self.assertIsNotNone(self.entity_id("water_heater"))
 
 
 class HotWaterRequestTest(IsolatedAsyncioTestCase):

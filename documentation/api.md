@@ -189,8 +189,12 @@ Switch to the Schedule mode for the hot water zone.
 ## POST `/hot-water-zones/{hot_water_zone_id}/modes/continuous-comfort`
 Switch to the Comfort mode for the hot water zone.
 
+## POST `/hot-water-zones/{hot_water_zone_id}/modes/boost`
+Heat the water to the Comfort temperature for a duration chosen by Remeha. The request has no body and is only accepted while `dhwZoneMode` is `Scheduling`.
+During a boost, `dhwZoneMode` is `Boost` and `boostModeEndTime` contains the end time in UTC. Switch to the Schedule mode to stop it.
+
 ## POST `/hot-water-zones/{hot_water_zone_id}/reduced-setpoint`
-Set the target temperature of the Eco mode for the hot water zone.
+Set the target temperature of the Eco mode for the hot water zone. Only zones with `dhwType` `Tank` accept this request.
 
 Request:
 ```json
