@@ -155,19 +155,11 @@ class RemehaHomeAPI:
         """Get technical information for an appliance."""
         return await self._async_get_json(f"/appliances/{appliance_id}/technicaldetails")
 
-    async def async_get_consumption_data_for_today(self, appliance_id: str) -> dict:
-        """Get today's energy consumption for an appliance."""
-        today = datetime.datetime.now().replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
-        end_of_today = today + datetime.timedelta(hours=23, minutes=59, seconds=59)
-
-        today_string = today.strftime("%Y-%m-%d %H:%M:%S.%fZ")
-        end_of_today_string = end_of_today.strftime("%Y-%m-%d %H:%M:%S.%fZ")
-
+    async def async_get_daily_consumption(self, appliance_id: str, day: datetime.date) -> dict:
+        """Request the daily bucket for the selected Home Assistant calendar date."""
         return await self._async_get_json(
             f"/appliances/{appliance_id}/energyconsumption/daily"
-            f"?startDate={today_string}&endDate={end_of_today_string}"
+            f"?startDate={day} 00:00:00.000000Z&endDate={day} 23:59:59.000000Z"
         )
 
 

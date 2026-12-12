@@ -1,6 +1,7 @@
 """Verify that cloud request failures can be logged without sensitive data."""
 
 import asyncio
+from datetime import date
 from http.cookies import SimpleCookie
 import json
 from unittest import IsolatedAsyncioTestCase
@@ -26,6 +27,20 @@ from custom_components.remeha_home_hitmarten.api import (
 from remeha_fixtures import CLOUD_ERROR_MARKER, cloud_response_error, load_fixture
 
 
+class DailyConsumptionTest(IsolatedAsyncioTestCase):
+    """Check the calendar dates sent to the daily energy endpoint."""
+
+    async def test_requested_day(self) -> None:
+        """Request the entire selected calendar day even when it differs from today."""
+        api = RemehaHomeAPI()
+        with patch.object(api, "_async_get_json") as read:
+            await api.async_get_daily_consumption("test-appliance", date(2026, 3, 29))
+        read.assert_awaited_once_with(
+            "/appliances/test-appliance/energyconsumption/daily"
+            "?startDate=2026-03-29 00:00:00.000000Z&endDate=2026-03-29 23:59:59.000000Z"
+        )
+
+
 class APIErrorTest(IsolatedAsyncioTestCase):
     """Keep sensitive identifiers and response bodies out of error reporting."""
 
@@ -42,7 +57,7 @@ class APIErrorTest(IsolatedAsyncioTestCase):
         for read, args in (
             (api.async_get_dashboard, ()),
             (api.async_get_appliance_technical_information, ("test-appliance",)),
-            (api.async_get_consumption_data_for_today, ("test-appliance",)),
+            (api.async_get_daily_consumption, ("test-appliance", date(2026, 1, 2))),
         ):
             with self.subTest(read=read.__name__):
                 response.json = AsyncMock(side_effect=read_body)

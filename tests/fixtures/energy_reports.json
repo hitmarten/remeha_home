@@ -1,0 +1,13 @@
+{
+  "empty": {"data": []},
+  "unreported": {"data": [{"isDataReported": false, "heatingEnergyConsumed": 15}]},
+  "unreported_zero": {"data": [{"isDataReported": false, "heatingEnergyConsumed": 0.0}]},
+  "wrong_day": {"data": [{"timeStamp": "2025-12-31T23:00:00Z", "heatingEnergyConsumed": 12}]},
+  "lower": {"data": [{"isDataReported": true, "heatingEnergyConsumed": 2}]},
+  "recovered": {"data": [{"heatingEnergyConsumed": 5}]},
+  "aggregate_only": {"data": [{"heatingEnergyConsumed": 6}]},
+  "today": {"data": [{"isDataReported": true, "heatingEnergyConsumed": 5.9}]},
+  "first_hour": {"data": [{"heatingEnergyConsumed": 1.0}]},
+  "after_cutoff": {"data": [{"heatingEnergyConsumed": 4.2}]},
+  "second_pump": {"energyType": "Electric", "energyConsumptionCH": 1.5}
+}

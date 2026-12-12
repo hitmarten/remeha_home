@@ -1,9 +1,10 @@
 """Verify Remeha Home coordinator updates without a cloud connection."""
 
-from datetime import date
+from datetime import date, datetime
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import call, patch
+from zoneinfo import ZoneInfo
 
 from aiohttp import ClientConnectionError, ClientPayloadError, ContentTypeError, ServerTimeoutError
 from homeassistant.core import HomeAssistant
@@ -28,10 +29,15 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
         config_dir = self.enterContext(TemporaryDirectory())
         hass = HomeAssistant(config_dir)
         self.api = mock_remeha_api()
+        self.reports = load_fixture("energy_reports.json")
         self.coordinator = RemehaHomeUpdateCoordinator(hass, self.api)
         self.clock = self.enterContext(
             patch(f"{RemehaHomeUpdateCoordinator.__module__}.monotonic", return_value=0)
         )
+        self.local_time = self.enterContext(
+            patch(f"{RemehaHomeUpdateCoordinator.__module__}.dt_util")
+        ).now
+        self.local_time.return_value = datetime(2026, 1, 1, 23, 45, tzinfo=ZoneInfo("Europe/Amsterdam"))
         self.addAsyncCleanup(self.coordinator.async_shutdown)
 
     async def test_refresh_builds_device_and_zone_data(self) -> None:
@@ -57,8 +63,8 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
         self.api.async_get_appliance_technical_information.assert_awaited_once_with(
             "test-appliance"
         )
-        self.api.async_get_consumption_data_for_today.assert_awaited_once_with(
-            "test-appliance"
+        self.api.async_get_daily_consumption.assert_awaited_once_with(
+            "test-appliance", date(2026, 1, 1)
         )
 
         appliance = self.coordinator.get_by_id("test-appliance")
@@ -72,7 +78,7 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
 
     async def test_refresh_logs_only_safe_details_for_optional_data(self) -> None:
         """Keep polling when consumption fails and the gateway is missing."""
-        self.api.async_get_consumption_data_for_today.side_effect = cloud_response_error(503)
+        self.api.async_get_daily_consumption.side_effect = cloud_response_error(503)
         self.api.async_get_appliance_technical_information.return_value[
             "internetConnectedGateways"
         ] = []
@@ -104,7 +110,7 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
         await self.coordinator.async_refresh()
         self.clock.return_value += 900
         response_error = cloud_response_error(200)
-        self.api.async_get_consumption_data_for_today.side_effect = ContentTypeError(
+        self.api.async_get_daily_consumption.side_effect = ContentTypeError(
             response_error.request_info, (), status=200, message=CLOUD_ERROR_MARKER
         )
 
@@ -199,7 +205,7 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
     async def test_energy_failure_preserves_values_until_next_interval(self) -> None:
         """Keep updating climate and throttle failed energy reads just like successes."""
         await self.coordinator.async_refresh()
-        read = self.api.async_get_consumption_data_for_today
+        read = self.api.async_get_daily_consumption
         partial = load_fixture("consumption.json")
         producers = partial["data"][0]["producerPerformanceStatistics"]["producers"]
         producers[0]["energyConsumptionCH"] = 5.0
@@ -240,38 +246,220 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
         self.assertEqual(energy["energyConsumptionCHElectric"], 2.5)
         self.assertEqual(energy["energyConsumptionCHNaturalGas"], 1.5)
 
-    async def test_partial_energy_readings_reset_on_new_day(self) -> None:
-        """Keep omitted fields for today, honor explicit zeros and start tomorrow fresh."""
-        calendar = self.enterContext(patch(f"{RemehaHomeUpdateCoordinator.__module__}.date"))
-        calendar.today.return_value = date(2026, 1, 1)
+    async def _energy_poll(self, *responses, seconds=900):
+        """Advance the clock and return the published sensor data."""
+        self.clock.return_value += seconds
+        read = self.api.async_get_daily_consumption
+        before = read.await_count
+        read.side_effect = responses
         await self.coordinator.async_refresh()
+        self.assertTrue(self.coordinator.last_update_success)
+        self.assertEqual(read.await_count - before, len(responses))
+        return self.coordinator.get_by_id("test-appliance")["consumptionData"]
 
+    async def test_same_day_incomplete_and_unreported_readings(self) -> None:
+        """Hold confirmed totals, including when a partial report regresses to zero."""
+        await self.coordinator.async_refresh()
         partial = load_fixture("consumption.json")
         record = partial["data"][0]
-        del record["heatingEnergyConsumed"]
+        record["heatingEnergyConsumed"] = None
+        record["hotWaterEnergyConsumed"] = 0.0
         electric, gas = record["producerPerformanceStatistics"]["producers"]
         del electric["energyConsumptionCH"]
         gas["energyConsumptionCH"] = 0.0
-        self.api.async_get_consumption_data_for_today.return_value = partial
-        self.clock.return_value += 900
-        await self.coordinator.async_refresh()
-        energy = self.coordinator.get_by_id("test-appliance")["consumptionData"]
-        self.assertEqual(energy["heatingEnergyConsumed"], 4.0)
-        self.assertEqual(energy["energyConsumptionCHElectric"], 2.5)
-        self.assertEqual(energy["energyConsumptionCHNaturalGas"], 0.0)
+        for response in (
+            self.reports["empty"],
+            self.reports["unreported"],
+            self.reports["lower"],
+            self.reports["wrong_day"],
+            partial,
+        ):
+            with self.subTest(response=response):
+                energy = await self._energy_poll(response)
+                self.assertEqual(energy["heatingEnergyConsumed"], 4.0)
+                self.assertEqual(energy["energyConsumptionCHElectric"], 2.5)
+                self.assertEqual(energy["energyConsumptionCHNaturalGas"], 1.5)
+        self.assertEqual(energy["hotWaterEnergyConsumed"], 0.0)
+        energy = await self._energy_poll(self.reports["recovered"])
+        self.assertEqual(energy["heatingEnergyConsumed"], 5)
 
-        calendar.today.return_value = date(2026, 1, 2)
-        self.clock.return_value += 900
+    async def test_incomplete_producer_totals(self) -> None:
+        """Only replace sums with all contributors, independent of producer order."""
+        response = load_fixture("consumption.json")
+        record = response["data"][0]
+        producers = record["producerPerformanceStatistics"]["producers"]
+        second = self.reports["second_pump"]
+        producers.append(second)
+        energy = await self._energy_poll(response)
+        self.assertEqual(energy["energyConsumptionCHElectric"], 4.0)
+
+        producers.pop()
+        producers[0]["energyConsumptionCH"] = 6.0
+        record["heatingEnergyConsumed"] = 10.0
+        energy = await self._energy_poll(response)
+        self.assertEqual(energy["heatingEnergyConsumed"], 10)
+        self.assertEqual(energy["energyConsumptionCHElectric"], 4.0)
+        producers.insert(0, second)
+        second["energyConsumptionCH"] = None
+        energy = await self._energy_poll(response)
+        self.assertEqual(energy["energyConsumptionCHElectric"], 4.0)
+        second["energyConsumptionCH"] = 2.0
+        second["isDataReported"] = False
+        energy = await self._energy_poll(response)
+        self.assertEqual(energy["energyConsumptionCHElectric"], 4.0)
+        second["isDataReported"] = True
+        energy = await self._energy_poll(response)
+        self.assertEqual(energy["energyConsumptionCHElectric"], 8.0)
+
+    async def test_delayed_reports_cross_local_midnight_once(self) -> None:
+        """Finish yesterday, reset once, then publish buffered readings without a request."""
         await self.coordinator.async_refresh()
-        energy = self.coordinator.get_by_id("test-appliance")["consumptionData"]
+        self.local_time.return_value = self.local_time.return_value.replace(day=2, hour=0, minute=0)
+        yesterday = load_fixture("consumption.json")
+        yesterday["data"][0]["heatingEnergyConsumed"] = 6
+        today = self.reports["today"]
+        energy = await self._energy_poll(today, yesterday)
+        self.assertEqual(energy["heatingEnergyConsumed"], 6)
+        read = self.api.async_get_daily_consumption
+        self.assertEqual(
+            read.await_args_list[-2:],
+            [
+                call("test-appliance", date(2026, 1, 2)),
+                call("test-appliance", date(2026, 1, 1)),
+            ],
+        )
+
+        # An incomplete sample cannot confirm that yesterday has stopped changing.
+        energy = await self._energy_poll(today, self.reports["aggregate_only"])
+        self.assertEqual(energy["heatingEnergyConsumed"], 6)
+        energy = await self._energy_poll(self.reports["unreported"], yesterday)
+        self.assertEqual(energy["heatingEnergyConsumed"], 6)
+        pump = yesterday["data"][0]["producerPerformanceStatistics"]["producers"][0]
+        pump["seasonalEfficiency"] = 3.1
+        energy = await self._energy_poll(self.reports["empty"], yesterday)
         self.assertEqual(energy["heatingEnergyConsumed"], 0.0)
         self.assertEqual(energy["energyConsumptionCHElectric"], 0.0)
+        self.assertEqual(energy["seasonalEfficiencyElectric"], 3.1)
+        requests = read.await_count
+        energy = await self._energy_poll(seconds=60)
+        self.assertEqual(read.await_count, requests)
+        self.assertEqual(energy["heatingEnergyConsumed"], 5.9)
+        energy = await self._energy_poll(self.reports["empty"])
+        self.assertEqual(read.await_count, requests + 1)
+        self.assertEqual(energy["heatingEnergyConsumed"], 5.9)
+
+    async def test_first_report_for_yesterday_arrives_after_midnight(self) -> None:
+        """Keep looking for a known day's first report and buffer today's reading."""
+        empty = self.reports["empty"]
+        energy = await self._energy_poll(empty)
+        self.assertIsNone(energy["heatingEnergyConsumed"])
+        self.local_time.return_value = self.local_time.return_value.replace(day=2, hour=0)
+        yesterday = self.reports["aggregate_only"]
+        energy = await self._energy_poll(self.reports["first_hour"], empty)
+        self.assertIsNone(energy["heatingEnergyConsumed"])
+        energy = await self._energy_poll(empty, yesterday)
+        self.assertEqual(energy["heatingEnergyConsumed"], 6)
+        energy = await self._energy_poll(empty, yesterday)
+        self.assertEqual(energy["heatingEnergyConsumed"], 0)
+        energy = await self._energy_poll(seconds=60)
+        self.assertEqual(energy["heatingEnergyConsumed"], 1)
+
+    async def test_slow_requests_do_not_shorten_stability_period(self) -> None:
+        """A slow pair of requests leaves less than 15 minutes between observations."""
+        await self.coordinator.async_refresh()
+        self.local_time.return_value = self.local_time.return_value.replace(day=2, hour=0)
+        yesterday = load_fixture("consumption.json")
+        yesterday["data"][0]["heatingEnergyConsumed"] = 6
+
+        async def slow_read(appliance_id, day):
+            self.clock.return_value += 29
+            return yesterday if day.day == 1 else self.reports["first_hour"]
+
+        self.clock.return_value = 900
+        self.api.async_get_daily_consumption.side_effect = slow_read
+        await self.coordinator.async_refresh()
+        self.assertEqual(self.clock.return_value, 958)
+        today = self.reports["first_hour"]
+        energy = await self._energy_poll(today, yesterday, seconds=842)
+        self.assertEqual(energy["heatingEnergyConsumed"], 6)
+        energy = await self._energy_poll(today, yesterday)
+        self.assertEqual(energy["heatingEnergyConsumed"], 0)
+
+    async def test_downward_correction_can_stabilize(self) -> None:
+        """Lower complete reports can settle without lowering the published counter."""
+        await self._energy_poll(self.reports["aggregate_only"])
+        self.local_time.return_value = self.local_time.return_value.replace(day=2, hour=0)
+        today = self.reports["first_hour"]
+        corrected = self.reports["lower"]
+        energy = await self._energy_poll(today, corrected)
+        self.assertEqual(energy["heatingEnergyConsumed"], 6)
+        energy = await self._energy_poll(today, corrected)
+        self.assertEqual(energy["heatingEnergyConsumed"], 0)
+        energy = await self._energy_poll(seconds=60)
+        self.assertEqual(energy["heatingEnergyConsumed"], 1)
+
+    async def test_no_yesterday_readings_at_cutoff(self) -> None:
+        """Switch directly to today if there was never a counter to reset."""
+        empty = self.reports["empty"]
+        await self._energy_poll(empty)
+        self.local_time.return_value = self.local_time.return_value.replace(day=2, hour=5, minute=55)
+        energy = await self._energy_poll(self.reports["first_hour"], empty)
+        self.assertIsNone(energy["heatingEnergyConsumed"])
+        self.local_time.return_value = self.local_time.return_value.replace(hour=6, minute=0)
+        energy = await self._energy_poll(seconds=300)
+        self.assertEqual(energy["heatingEnergyConsumed"], 1)
+
+    async def test_rollover_deadline_without_fresh_readings(self) -> None:
+        """Release buffered data at 06:00 even when yesterday is unavailable."""
+        await self.coordinator.async_refresh()
+        self.local_time.return_value = self.local_time.return_value.replace(day=2, hour=5, minute=55)
+        today = self.reports["first_hour"]
+        energy = await self._energy_poll(today, self.reports["empty"])
+        self.assertEqual(energy["heatingEnergyConsumed"], 4.0)
+        self.local_time.return_value = self.local_time.return_value.replace(hour=6, minute=0)
+        energy = await self._energy_poll(seconds=300)
+        self.assertEqual(energy["heatingEnergyConsumed"], 0.0)
+        energy = await self._energy_poll(seconds=60)
+        self.assertEqual(energy["heatingEnergyConsumed"], 1.0)
+        self.assertEqual(self.api.async_get_daily_consumption.await_count, 3)
+
+    async def test_late_request_failure_and_empty_day_at_cutoff(self) -> None:
+        """A failed request cannot confirm stability, and the cutoff needs no report."""
+        await self.coordinator.async_refresh()
+        self.local_time.return_value = self.local_time.return_value.replace(day=2, hour=5)
+        with self.assertLogs(RemehaHomeUpdateCoordinator.__module__, "WARNING"):
+            energy = await self._energy_poll(self.reports["empty"], cloud_response_error(503))
+        self.assertEqual(energy["heatingEnergyConsumed"], 4.0)
+        self.local_time.return_value = self.local_time.return_value.replace(hour=6, minute=0)
+        energy = await self._energy_poll(self.reports["empty"])
+        self.assertEqual(energy["heatingEnergyConsumed"], 0.0)
+        energy = await self._energy_poll(seconds=60)
+        self.assertIsNone(energy["heatingEnergyConsumed"])
+        energy = await self._energy_poll(self.reports["after_cutoff"])
+        self.assertEqual(energy["heatingEnergyConsumed"], 4.2)
+
+    async def test_restart_during_rollover(self) -> None:
+        """An unknown day never triggers a reset or a request for yesterday."""
+        self.local_time.return_value = self.local_time.return_value.replace(day=2, hour=0)
+        for response in (
+            self.reports["empty"],
+            self.reports["unreported_zero"],
+        ):
+            energy = await self._energy_poll(response)
+            self.assertIsNone(energy["heatingEnergyConsumed"])
+            self.assertIsNone(energy["seasonalEfficiencyElectric"])
+        energy = await self._energy_poll(load_fixture("consumption.json"))
+        self.assertEqual(energy["heatingEnergyConsumed"], 4.0)
+        self.assertEqual(
+            self.api.async_get_daily_consumption.await_args_list,
+            [call("test-appliance", date(2026, 1, 2))] * 3,
+        )
 
     async def test_unauthorized_secondary_reads_bypass_cached_dashboard(self) -> None:
         """Technical and consumption reads can also trigger reauthentication."""
         await self.coordinator.async_refresh()
         for read in (
-            self.api.async_get_consumption_data_for_today,
+            self.api.async_get_daily_consumption,
             self.api.async_get_appliance_technical_information,
         ):
             with self.subTest(read=read):

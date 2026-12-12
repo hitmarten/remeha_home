@@ -25,6 +25,18 @@ You can simply log in using the credentials that you would use in the respective
     - The water temperature
 - Each appliance (CV-ketel) exposes the following sensors:
     - The water pressure
+    - Daily energy consumed and delivered, including electricity and natural gas where reported (disabled by default)
+    - Electric Seasonal Efficiency, the unitless ratio reported by Remeha (disabled by default). This is separate from a coefficient of performance (COP) calculated from one day's energy totals.
+
+### Daily energy readings
+The integration checks energy every 15 minutes using Home Assistant's local date. A counter stays unknown until its first reading. If data is incomplete or Remeha corrects a total downward, the sensor keeps the highest confirmed value for that day. This prevents a false meter reset, but the displayed total can exceed the corrected value.
+
+After midnight, the integration checks both days and saves today's readings while Remeha finishes reporting yesterday's energy. It switches to today once it has a reading for today and complete reports for yesterday agree for at least 15 minutes, including when a corrected value repeats. It switches by 06:00 local time even if reports are missing. Each known daily counter shows zero for one refresh before showing today's reading. This lets Home Assistant recognize the new day even when the totals are similar.
+
+After a restart, the integration requests only today to avoid counting yesterday twice. Late additions to yesterday's totals can be missed if Home Assistant restarts during this period.
+
+### Upgrading Electric Seasonal Efficiency
+The sensor keeps its entity ID. Earlier versions labeled the ratio as kWh. If you enabled this sensor, check [Statistics](https://my.home-assistant.io/redirect/developer_statistics) after upgrading. If Home Assistant flags a unit change, it may pause new statistics for this sensor. Select **Fix issue** and update the old unit to match the unitless sensor **without converting the values**. The recorded numbers are already ratios. Keep the existing statistics to preserve your history. [Home Assistant's statistics guide](https://www.home-assistant.io/docs/tools/dev-tools/#fixing-a-statistics-issue) explains the options.
 
 ## Installation
 

@@ -217,8 +217,6 @@ APPLIANCE_SENSOR_TYPES = [
         key="consumptionData.seasonalEfficiencyElectric",
         name="Electric Seasonal Efficiency",
         entity_registry_enabled_default=False,
-        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
-        device_class=SensorDeviceClass.ENERGY,
         state_class=SensorStateClass.MEASUREMENT,
     ),
 ]
