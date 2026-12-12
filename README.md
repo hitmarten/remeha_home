@@ -39,7 +39,7 @@ You can simply log in using the credentials that you would use in the respective
 ### Turning on a thermostat in automations
 When a zone is off, `climate.turn_on` switches it to Auto and resumes its active clock program. If the zone is already on, the action leaves manual settings, schedules and temporary temperature overrides unchanged. It also leaves zones with an unknown mode unchanged.
 
-To start manual heating, use `climate.set_hvac_mode` with `hvac_mode: heat`. To cancel a temporary override and resume the schedule, use `hvac_mode: auto`.
+To select manual mode, use `climate.set_hvac_mode` with `hvac_mode: heat`. To cancel a temporary override and resume the schedule, use `hvac_mode: auto`.
 
 ### Zones that can cool
 Remeha has one manual mode for both heating and cooling. The appliance decides which of the two to use. A zone shows that mode as Heat/Cool (`heat_cool`) if Remeha reports that the zone can cool or has cooling activities. Other zones show Heat, even if another zone on the same appliance can cool. The climate entity's `hvac_action` attribute shows `cooling` while the zone is being cooled, including in Auto.

@@ -371,11 +371,11 @@ class ClimateCoolingTest(HomeAssistantTestCase):
     def assert_cooling(self, zone_id: str, can_cool: bool) -> None:
         """Check how a zone in manual mode presents itself."""
         state = self.hass.states.get(self.entity_id(zone_id))
+        modes = ["off", "heat", "auto"]
+        if can_cool:
+            modes.append("heat_cool")
         self.assertEqual(state.state, "heat_cool" if can_cool else "heat")
-        self.assertEqual(
-            state.attributes["hvac_modes"],
-            ["off", "heat", "auto"] + ["heat_cool"] * can_cool,
-        )
+        self.assertEqual(state.attributes["hvac_modes"], modes)
         self.assertEqual(state.attributes["preset_mode"], "manual")
 
     async def test_mixed_zones_on_one_appliance(self) -> None:
@@ -383,26 +383,24 @@ class ClimateCoolingTest(HomeAssistantTestCase):
         self.api.async_get_dashboard.return_value["appliances"][0]["capabilityCooling"] = True
 
         async def read_activities(zone_id):
-            kinds = ["Cooling", "Heating"] if zone_id == "by-activity" else ["Heating"]
+            kinds = ["Cooling", "Heating"] if zone_id == "by_activity" else ["Heating"]
             return [{"type": kind} for kind in kinds]
 
         self.api.async_get_activities.side_effect = read_activities
         await self.load_zones(
-            **{
-                "by-capability": {"zoneMode": "Manual", "capabilityCooling": True},
-                "by-activity": {"zoneMode": "Manual", "capabilityCooling": False},
-                "heat-only": {"zoneMode": "Manual", "capabilityCooling": False},
-                "unreported": {"zoneMode": "Manual"},
-            }
+            by_capability={"zoneMode": "Manual", "capabilityCooling": True},
+            by_activity={"zoneMode": "Manual", "capabilityCooling": False},
+            heat_only={"zoneMode": "Manual", "capabilityCooling": False},
+            unreported={"zoneMode": "Manual"},
         )
-        self.assert_cooling("by-capability", True)
-        self.assert_cooling("by-activity", True)
-        self.assert_cooling("heat-only", False)
+        self.assert_cooling("by_capability", True)
+        self.assert_cooling("by_activity", True)
+        self.assert_cooling("heat_only", False)
         self.assert_cooling("unreported", False)
-        self.assertNotIn(call("by-capability"), self.api.async_get_activities.mock_calls)
+        self.assertNotIn(call("by_capability"), self.api.async_get_activities.mock_calls)
 
     async def test_missing_capability_keeps_confirmed_value(self) -> None:
-        """Change the modes only when the zone reports its capability again."""
+        """Drop cooling only after the zone's activities rule it out."""
         await self.load_zones(zone={"zoneMode": "Manual", "capabilityCooling": True})
         self.zones["zone"]["capabilityCooling"] = None
         await self.coordinator.async_refresh()
@@ -410,7 +408,13 @@ class ClimateCoolingTest(HomeAssistantTestCase):
         del self.zones["zone"]["capabilityCooling"]
         await self.coordinator.async_refresh()
         self.assert_cooling("zone", True)
+
         self.zones["zone"]["capabilityCooling"] = False
+        self.api.async_get_activities.side_effect = TimeoutError()
+        await self.coordinator.async_refresh()
+        self.assert_cooling("zone", True)
+        self.api.async_get_activities.side_effect = None
+        self.clock.return_value += 900
         await self.coordinator.async_refresh()
         self.assert_cooling("zone", False)
 

@@ -209,6 +209,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         if isinstance(capability, bool):
             support.capability = capability
         if support.capability:
+            support.activities = True
             return True
 
         attempt_time = monotonic()
@@ -228,6 +229,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
             activities = await self.api.async_get_activities(climate_zone_id)
             return {activity["type"] for activity in activities}
         except ConfigEntryAuthFailed:
+            # Newer Home Assistant versions also derive this from ClientResponseError.
             raise
         except ClientResponseError as err:
             if err.status == 401:
