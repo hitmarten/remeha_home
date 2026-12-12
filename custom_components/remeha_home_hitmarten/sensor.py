@@ -18,8 +18,10 @@ import homeassistant.util.dt as dt_util
 
 from .const import (
     APPLIANCE_SENSOR_TYPES,
+    CLIMATE_ZONE_CLOCK_PROGRAM,
     CLIMATE_ZONE_SENSOR_TYPES,
     DOMAIN,
+    HOT_WATER_ZONE_CLOCK_PROGRAM,
     HOT_WATER_ZONE_SENSOR_TYPES,
 )
 from .coordinator import RemehaHomeUpdateCoordinator
@@ -47,12 +49,23 @@ async def async_setup_entry(
                 entities.append(
                     RemehaHomeSensor(coordinator, climate_zone_id, entity_description)
                 )
+            entities.append(
+                RemehaHomeClockProgramSensor(
+                    coordinator, climate_zone_id, CLIMATE_ZONE_CLOCK_PROGRAM
+                )
+            )
 
         for hot_water_zone in appliance["hotWaterZones"]:
             hot_water_zone_id = hot_water_zone["hotWaterZoneId"]
             for entity_description in HOT_WATER_ZONE_SENSOR_TYPES:
                 entities.append(
                     RemehaHomeSensor(coordinator, hot_water_zone_id, entity_description)
+                )
+            if hot_water_zone.get(HOT_WATER_ZONE_CLOCK_PROGRAM.key) is not None:
+                entities.append(
+                    RemehaHomeClockProgramSensor(
+                        coordinator, hot_water_zone_id, HOT_WATER_ZONE_CLOCK_PROGRAM
+                    )
                 )
 
     async_add_entities(entities)
@@ -95,9 +108,11 @@ class RemehaHomeSensor(CoordinatorEntity, SensorEntity):
         value = data
 
         if self.entity_description.device_class == SensorDeviceClass.TIMESTAMP:
-            return dt_util.parse_datetime(value).replace(
-                tzinfo=dt_util.DEFAULT_TIME_ZONE
-            )
+            # Schedule times are local despite their Z suffix. Year 1 means unset.
+            timestamp = dt_util.parse_datetime(value or "")
+            if timestamp is None or timestamp.year == 1:
+                return None
+            return timestamp.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
 
         return value
 
@@ -105,3 +120,15 @@ class RemehaHomeSensor(CoordinatorEntity, SensorEntity):
     def device_info(self) -> DeviceInfo:
         """Return device info for this device."""
         return self.coordinator.get_device_info(self.item_id)
+
+
+class RemehaHomeClockProgramSensor(RemehaHomeSensor):
+    """The number of the active clock program, with its weekly schedule."""
+
+    # The week is large and rarely changes.
+    _unrecorded_attributes = frozenset({"schedule"})
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Return the schedule of the program shown in the state."""
+        return {"schedule": self.coordinator.get_schedule(self.item_id, self.native_value)}

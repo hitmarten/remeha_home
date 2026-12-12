@@ -461,6 +461,7 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
         for read in (
             self.api.async_get_daily_consumption,
             self.api.async_get_appliance_technical_information,
+            self.api.async_get_heating_time_program,
         ):
             with self.subTest(read=read):
                 previous = self.coordinator.data

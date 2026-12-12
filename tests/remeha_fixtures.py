@@ -81,6 +81,10 @@ def mock_remeha_api():
         "technical_information.json"
     )
     api.async_get_daily_consumption.return_value = load_fixture("consumption.json")
+    schedules = load_fixture("schedules.json")
+    api.async_get_heating_time_program.return_value = schedules["heating"]
+    api.async_get_activities.return_value = schedules["activities"]
+    api.async_get_hot_water_time_program.return_value = schedules["hot_water"]
     return api
 
 

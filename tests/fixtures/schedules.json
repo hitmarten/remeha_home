@@ -1,0 +1,25 @@
+{
+  "heating": {
+    "timeProgramNumber": 1,
+    "type": "Heating",
+    "switchPoints": [
+      { "day": 0, "time": "22:00", "activity": 2, "customValue": null },
+      { "day": 0, "time": "08:00", "activity": 1, "customValue": null },
+      { "day": 1, "time": "06:30", "activity": 1, "customValue": 21.5 },
+      { "day": 1, "time": "22:30", "activity": 2, "customValue": null },
+      { "day": 3, "time": "00:00", "activity": 1, "customValue": null }
+    ]
+  },
+  "activities": [
+    { "activityNumber": 1, "type": "Cooling", "name": "Home", "temperature": 26.0 },
+    { "activityNumber": 1, "type": "Heating", "name": "Home", "temperature": 20.0 },
+    { "activityNumber": 2, "type": "Heating", "name": "Sleep", "temperature": 17.0 }
+  ],
+  "hot_water": {
+    "timeProgramNumber": 1,
+    "switchPoints": [
+      { "day": 1, "time": "05:00", "comfortActive": true },
+      { "day": 1, "time": "23:00", "comfortActive": false }
+    ]
+  }
+}
