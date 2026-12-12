@@ -34,5 +34,32 @@
                 }
             }
         }
+    },
+    "exceptions": {
+        "timed_override_unsupported": {
+            "message": "Deze klimaatzone ondersteunt geen afwijking met een eindtijd."
+        },
+        "timed_override_requires_auto": {
+            "message": "Zet de klimaatzone op Auto voordat je een tijdelijke afwijking start."
+        },
+        "timed_override_temperature": {
+            "message": "Kies een temperatuur tussen {minimum} °C en {maximum} °C."
+        }
+    },
+    "services": {
+        "set_temporary_override": {
+            "name": "Tijdelijke afwijking starten",
+            "description": "Houdt een temperatuur aan voor de gekozen duur, waarna het toestel het schema hervat. De zone moet op Auto staan.",
+            "fields": {
+                "temperature": {
+                    "name": "Temperatuur",
+                    "description": "Aan te houden temperatuur in °C."
+                },
+                "duration": {
+                    "name": "Duur",
+                    "description": "Duur van de afwijking, van 1 minuut tot 7 dagen."
+                }
+            }
+        }
     }
 }

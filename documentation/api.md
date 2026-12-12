@@ -155,7 +155,7 @@ Request:
 ```
 
 ## POST `/climate-zones/{climate_zone_id}/modes/temporary-override`
-Set the climate zone to temporary override mode.
+Set the climate zone to temporary override mode until the next schedule transition.
 
 Request:
 ```json
@@ -163,6 +163,17 @@ Request:
   "roomTemperatureSetPoint": 20.0
 }
 ```
+
+If the dashboard reports `capabilityTemporaryOverrideEndTime: true` for the zone, add an `endTime` in UTC to choose when the appliance resumes its schedule. The override can span schedule transitions.
+
+```json
+{
+  "roomTemperatureSetPoint": 21.0,
+  "endTime": "2026-01-15T22:30:00Z"
+}
+```
+
+The dashboard returns the end time in `temporaryOverride.endTime`. A date in year 1 means no end time is set.
 
 ## POST `/climate-zones/{climate_zone_id}/modes/anti-frost`
 Set the climate zone to anti-frost (off) mode.

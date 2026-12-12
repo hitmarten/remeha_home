@@ -1,0 +1,20 @@
+set_temporary_override:
+  target:
+    entity:
+      integration: remeha_home_hitmarten
+      domain: climate
+  fields:
+    temperature:
+      required: true
+      example: 21
+      selector:
+        number:
+          mode: box
+          step: 0.5
+          unit_of_measurement: "°C"
+    duration:
+      required: true
+      example: "01:30:00"
+      selector:
+        duration:
+          enable_day: true

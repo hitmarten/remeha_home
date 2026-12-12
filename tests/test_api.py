@@ -1,7 +1,7 @@
 """Verify that cloud request failures can be logged without sensitive data."""
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 import json
 from unittest import IsolatedAsyncioTestCase
@@ -39,6 +39,29 @@ class DailyConsumptionTest(IsolatedAsyncioTestCase):
             "/appliances/test-appliance/energyconsumption/daily"
             "?startDate=2026-03-29 00:00:00.000000Z&endDate=2026-03-29 23:59:59.000000Z"
         )
+
+
+class TemporaryOverrideTest(IsolatedAsyncioTestCase):
+    """Check the payload that ends an override on the appliance."""
+
+    async def test_end_time(self) -> None:
+        """Send timed ends in UTC and omit the field for schedule-based overrides."""
+        local_end = datetime(2026, 3, 29, 0, 30, 15, 999999, timezone(timedelta(hours=1)))
+        for args, expected in (
+            ((), {"roomTemperatureSetPoint": 21.5}),
+            (
+                (local_end,),
+                {"roomTemperatureSetPoint": 21.5, "endTime": "2026-03-28T23:30:15Z"},
+            ),
+        ):
+            api = RemehaHomeAPI()
+            with self.subTest(args=args), patch.object(api, "_async_api_request") as request:
+                await api.async_set_temporary_override("test-climate-zone", 21.5, *args)
+                request.assert_awaited_once_with(
+                    "POST",
+                    "/climate-zones/test-climate-zone/modes/temporary-override",
+                    json=expected,
+                )
 
 
 class APIErrorTest(IsolatedAsyncioTestCase):
