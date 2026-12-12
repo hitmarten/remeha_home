@@ -18,6 +18,7 @@
           "zoneMode": "Scheduling",
           "activeHeatingClimateTimeProgramNumber": 1,
           "activeComfortDemand": "Idle",
+          "capabilityTemporaryOverrideEndTime": true,
           "firePlaceModeActive": false,
           "currentScheduleSetPoint": 20.0,
           "nextSetpoint": 18.0,

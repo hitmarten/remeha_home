@@ -38,5 +38,32 @@
                 }
             }
         }
+    },
+    "exceptions": {
+        "timed_override_unsupported": {
+            "message": "This climate zone does not support overrides with an end time."
+        },
+        "timed_override_requires_auto": {
+            "message": "Set the climate zone to Auto before starting a timed override."
+        },
+        "timed_override_temperature": {
+            "message": "Choose a temperature between {minimum} °C and {maximum} °C."
+        }
+    },
+    "services": {
+        "set_temporary_override": {
+            "name": "Start timed override",
+            "description": "Holds a temperature for a set time, then lets the appliance resume its schedule. The zone must be in Auto.",
+            "fields": {
+                "temperature": {
+                    "name": "Temperature",
+                    "description": "Temperature to hold, in °C."
+                },
+                "duration": {
+                    "name": "Duration",
+                    "description": "Length of the override, from 1 minute to 7 days."
+                }
+            }
+        }
     }
 }

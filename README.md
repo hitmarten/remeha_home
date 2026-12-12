@@ -33,6 +33,22 @@ When a zone is off, `climate.turn_on` switches it to Auto and resumes its active
 
 To start manual heating, use `climate.set_hvac_mode` with `hvac_mode: heat`. To cancel a temporary override and resume the schedule, use `hvac_mode: auto`.
 
+### Holding a temperature for a fixed time
+Use `remeha_home_hitmarten.set_temporary_override` to hold a temperature for 1 minute to 7 days. The zone must be in Auto and support an override end time. The appliance stores the end time and resumes the schedule itself, even if Home Assistant is restarting or offline.
+
+```yaml
+action: remeha_home_hitmarten.set_temporary_override
+target:
+  entity_id: climate.study
+data:
+  temperature: 19.5
+  duration: "03:00:00"
+```
+
+Enter the temperature in °C, within the zone's limits. The override continues through schedule changes until its end time. Running the action again replaces the current override. Changing the zone in the Remeha Home app can change the end time.
+
+The climate entity's `override_end_time` attribute shows the end time reported by Remeha, in UTC. It can take about a minute to update after you run the action, and is empty when no override is active. Changing the target temperature in Auto with `climate.set_temperature` or the thermostat card still lasts until the next schedule change.
+
 ### Daily energy readings
 The integration checks energy every 15 minutes using Home Assistant's local date. A counter stays unknown until its first reading. If data is incomplete or Remeha corrects a total downward, the sensor keeps the highest confirmed value for that day. This prevents a false meter reset, but the displayed total can exceed the corrected value.
 

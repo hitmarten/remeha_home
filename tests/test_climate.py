@@ -1,11 +1,14 @@
 """Verify climate controls and their visible Home Assistant state."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import create_autospec, patch
 
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE, STATE_UNAVAILABLE
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry
+import voluptuous as vol
 
 from custom_components.remeha_home_hitmarten.api import RemehaHomeAPI
 from custom_components.remeha_home_hitmarten.climate import RemehaHomeClimateEntity
@@ -224,6 +227,112 @@ class ClimateControlTest(HomeAssistantTestCase):
                 await self.call_climate("turn_on")
                 self.assertEqual(self.api.mock_calls, [])
                 self.assertEqual(zone["zoneMode"], mode)
+
+    async def call_override(self, **kwargs) -> None:
+        """Request a valid timed override unless a test replaces a field."""
+        await self.hass.services.async_call(
+            DOMAIN,
+            "set_temporary_override",
+            {
+                ATTR_ENTITY_ID: self.entity_id,
+                ATTR_TEMPERATURE: 21.5,
+                "duration": "02:00:00",
+                **kwargs,
+            },
+            blocking=True,
+        )
+
+    async def test_timed_override_spans_schedule_transition(self) -> None:
+        """Send and publish the requested end even when the schedule changes earlier."""
+        await self.load_zone("Scheduling")
+        now = datetime(2025, 1, 15, 20, 30, tzinfo=UTC)
+        refreshed = self.api.async_get_dashboard.return_value
+        refreshed["appliances"][0]["climateZones"][0].update(
+            zoneMode="TemporaryOverride",
+            nextSwitchTime="2025-01-15T21:00:00",
+            temporaryOverride={"endTime": "2025-01-15T22:30:00Z"},
+        )
+        with patch(f"{RemehaHomeClimateEntity.__module__}.dt_util.utcnow", return_value=now):
+            await self.call_override()
+        self.api.async_set_temporary_override.assert_awaited_once_with(
+            "test-climate-zone", 21.5, now + timedelta(hours=2)
+        )
+        self.api.async_get_dashboard.assert_awaited_once_with()
+        state = self.hass.states.get(self.entity_id)
+        self.assertEqual(state.state, "auto")
+        self.assertEqual(state.attributes["override_end_time"], "2025-01-15T22:30:00+00:00")
+
+    async def test_timed_override_rejects_invalid_input(self) -> None:
+        """Reject values outside the zone or duration limits before calling the cloud."""
+        await self.load_zone("Scheduling")
+        for temperature in (4.5, 30.5, "nan"):
+            with (
+                self.subTest(temperature=temperature),
+                self.assertRaises(ServiceValidationError) as raised,
+            ):
+                await self.call_override(temperature=temperature)
+            self.assertEqual(raised.exception.translation_key, "timed_override_temperature")
+        for duration in ("00:00:59", "-01:00:00", {"days": 7, "seconds": 1}, "invalid"):
+            with self.subTest(duration=duration), self.assertRaises(vol.Invalid):
+                await self.call_override(duration=duration)
+        self.assertEqual(self.api.mock_calls, [])
+
+    async def test_timed_override_rejects_unsupported_zones(self) -> None:
+        """Require a supported end time and Auto before writing to the appliance."""
+        await self.load_zone("Scheduling")
+        zone = self.coordinator.get_by_id("test-climate-zone")
+        for mode, capability, error in (
+            ("Scheduling", None, "timed_override_unsupported"),
+            ("Scheduling", False, "timed_override_unsupported"),
+            ("Manual", True, "timed_override_requires_auto"),
+            ("FrostProtection", True, "timed_override_requires_auto"),
+        ):
+            zone.update(zoneMode=mode, capabilityTemporaryOverrideEndTime=capability)
+            with (
+                self.subTest(mode=mode, capability=capability),
+                self.assertRaises(ServiceValidationError) as raised,
+            ):
+                await self.call_override()
+            self.assertEqual(raised.exception.translation_key, error)
+        self.assertEqual(self.api.mock_calls, [])
+
+    async def test_timed_override_waits_for_mode_change(self) -> None:
+        """Validate the confirmed mode after an overlapping write is rejected."""
+        await self.load_zone("Manual")
+        mode_error = ConnectionError()
+
+        async def reject_auto(zone_id, program):
+            await asyncio.sleep(0)
+            raise mode_error
+
+        self.api.async_set_schedule.side_effect = reject_auto
+        errors = await asyncio.gather(
+            self.call_climate("set_hvac_mode", hvac_mode="auto"),
+            self.call_override(),
+            return_exceptions=True,
+        )
+        self.assertIs(errors[0], mode_error)
+        self.assertIsInstance(errors[1], ServiceValidationError)
+        self.api.async_set_temporary_override.assert_not_called()
+
+    async def test_override_end_time(self) -> None:
+        """Publish active end times in UTC and hide unset or expired values."""
+        await self.load_zone("TemporaryOverride")
+        zone = self.coordinator.get_by_id("test-climate-zone")
+        end_time = "2025-01-15T22:30:00+00:00"
+        for mode, override, expected in (
+            ("TemporaryOverride", {"endTime": "2025-01-15T22:30:00Z"}, end_time),
+            ("TemporaryOverride", {"endTime": "2025-01-15T23:30:00+01:00"}, end_time),
+            ("TemporaryOverride", {"endTime": "0001-01-01T00:00:00Z"}, None),
+            ("TemporaryOverride", {"endTime": None}, None),
+            ("TemporaryOverride", None, None),
+            ("Scheduling", {"endTime": "2025-01-15T22:30:00Z"}, None),
+        ):
+            with self.subTest(mode=mode, override=override):
+                zone.update(zoneMode=mode, temporaryOverride=override)
+                self.coordinator.async_update_listeners()
+                state = self.hass.states.get(self.entity_id)
+                self.assertEqual(state.attributes["override_end_time"], expected)
 
 
 class ClimateTemperatureTest(IsolatedAsyncioTestCase):
