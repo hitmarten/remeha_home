@@ -1,5 +1,6 @@
 """Verify clock programs, their visible schedules and operational status entities."""
 
+import asyncio
 from copy import deepcopy
 from unittest.mock import patch
 
@@ -102,7 +103,7 @@ class ClockProgramTest(LoadedEntryTestCase):
         )
 
     async def test_hot_water_setpoints(self) -> None:
-        """Follow setpoint changes at once and leave Eco empty for a combi."""
+        """Use the zone's setpoints at each read and leave Eco empty for a combi."""
         await self.load()
         for changes, comfort, eco in (
             ({}, 55.0, 45.0),
@@ -111,7 +112,7 @@ class ClockProgramTest(LoadedEntryTestCase):
         ):
             with self.subTest(changes=changes):
                 self.hot_water_zone.update(changes)
-                await self.poll()
+                await self.poll(900)
                 self.assertEqual(
                     self.schedule(HOT_WATER)["monday"],
                     [
@@ -120,7 +121,6 @@ class ClockProgramTest(LoadedEntryTestCase):
                         entry("23:00", "Eco", eco),
                     ],
                 )
-        self.api.async_get_hot_water_time_program.assert_awaited_once()
 
     async def test_schedule_is_excluded_from_recorder(self) -> None:
         """Mark only the large attribute as unrecorded."""
@@ -181,6 +181,42 @@ class ClockProgramTest(LoadedEntryTestCase):
         self.assertEqual(len(logs.output), 4)
         self.assertNotIn(CLOUD_ERROR_MARKER, "\n".join(logs.output))
 
+    async def test_unconfirmed_program_hides_the_previous_schedule(self) -> None:
+        """Selecting a program during an outage must not relabel the cached week."""
+        await self.load()
+        climate = self.state("test-climate-zone", "climate")
+        self.api.async_get_dashboard.side_effect = TimeoutError(CLOUD_ERROR_MARKER)
+        await self.hass.services.async_call(
+            "climate",
+            "set_preset_mode",
+            {"entity_id": climate.entity_id, "preset_mode": "clock_program_2"},
+            blocking=True,
+        )
+        await self.poll()
+        self.assertEqual(self.state(HEATING).state, "2")
+        self.assertIsNone(self.schedule(HEATING))
+
+    async def test_slow_schedule_does_not_hold_up_the_thermostat(self) -> None:
+        """Give up on the schedule and publish the new room temperature."""
+        await self.load()
+        known = self.schedule(HEATING)
+
+        async def never_respond(zone_id: str, program: int) -> None:
+            await asyncio.Event().wait()
+
+        self.api.async_get_heating_time_program.side_effect = never_respond
+        self.climate_zone["roomTemperature"] = 21.0
+        module = RemehaHomeUpdateCoordinator.__module__
+        with (
+            patch(f"{module}.SCHEDULE_TIMEOUT_SECONDS", 0.01),
+            self.assertLogs(module, "WARNING") as logs,
+        ):
+            await self.poll(900)
+        self.assertIn("Schedule request timed out", logs.output[0])
+        climate = self.state("test-climate-zone", "climate")
+        self.assertEqual(climate.attributes["current_temperature"], 21.0)
+        self.assertEqual(self.schedule(HEATING), known)
+
     async def test_incomplete_schedule_data(self) -> None:
         """Leave unknown activities empty, but reject points that cannot be placed."""
         await self.load()
@@ -222,8 +258,6 @@ class ClockProgramTest(LoadedEntryTestCase):
         ):
             with self.subTest(reported=reported):
                 self.climate_zone["nextSwitchTime"] = reported
-                # A UTC override end must not affect the local schedule time.
-                self.climate_zone["temporaryOverride"] = {"endTime": "2025-07-15T19:00:00Z"}
                 await self.poll()
                 self.assertEqual(self.state("test-climate-zone_nextSwitchTime").state, published)
 

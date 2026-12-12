@@ -16,11 +16,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
-    APPLIANCE_ONLINE,
+    APPLIANCE_BINARY_SENSOR_TYPES,
     DOMAIN,
     CLIMATE_ZONE_BINARY_SENSOR_TYPES,
     HOT_WATER_ZONE_BINARY_SENSOR_TYPES,
-    WATER_PRESSURE_PROBLEM,
 )
 from .coordinator import RemehaHomeUpdateCoordinator
 
@@ -36,20 +35,13 @@ async def async_setup_entry(
     entities = []
     for appliance in coordinator.data["appliances"]:
         appliance_id = appliance["applianceId"]
-        entities.append(
-            RemehaHomeBinarySensor(
-                coordinator, appliance_id, APPLIANCE_ONLINE, lambda value: value
-            )
-        )
-        if appliance.get("waterPressure") is not None:
-            entities.append(
-                RemehaHomeWaterPressureProblemSensor(
-                    coordinator,
-                    appliance_id,
-                    WATER_PRESSURE_PROBLEM,
-                    lambda pressure_ok: None if pressure_ok is None else not pressure_ok,
+        for entity_description, transform_func in APPLIANCE_BINARY_SENSOR_TYPES:
+            if appliance.get(entity_description.key) is not None:
+                entities.append(
+                    RemehaHomeBinarySensor(
+                        coordinator, appliance_id, entity_description, transform_func
+                    )
                 )
-            )
 
         for climate_zone in appliance["climateZones"]:
             climate_zone_id = climate_zone["climateZoneId"]
@@ -117,12 +109,3 @@ class RemehaHomeBinarySensor(CoordinatorEntity, BinarySensorEntity):
     def device_info(self) -> DeviceInfo:
         """Return device info for this device."""
         return self.coordinator.get_device_info(self.item_id)
-
-
-class RemehaHomeWaterPressureProblemSensor(RemehaHomeBinarySensor):
-    """Remeha also reports waterPressureOK as false when there is no measurement."""
-
-    @property
-    def is_on(self) -> bool | None:
-        """Return whether a measured pressure is a problem."""
-        return None if self._data.get("waterPressure") is None else super().is_on

@@ -1,8 +1,9 @@
 """Coordinator for fetching the Remeha Home data."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from json import JSONDecodeError
 import logging
@@ -25,19 +26,13 @@ from homeassistant.util import dt as dt_util
 from .api import RemehaHomeAPI
 from .const import DOMAIN
 from .energy import EnergyReading, parse_energy
-from .schedule import (
-    Activities,
-    SwitchPoint,
-    heating_activities,
-    hot_water_activities,
-    parse_switch_points,
-    week_schedule,
-)
+from .schedule import heating_activities, hot_water_activities, week_schedule
 
 _LOGGER = logging.getLogger(__name__)
 
 CONSUMPTION_INTERVAL_SECONDS = 15 * 60
 SCHEDULE_INTERVAL_SECONDS = 15 * 60
+SCHEDULE_TIMEOUT_SECONDS = 10
 ROLLOVER_HOUR = 6
 FAILURE_LIMIT = 3
 
@@ -66,13 +61,11 @@ def _optional_read(name: str):
 
 @dataclass(frozen=True)
 class _ScheduleState:
-    """Cache one clock program, without points until a read succeeds."""
+    """Cache one clock program, without a week until a read succeeds."""
 
     program: int
     last_attempt: float
-    points: list[SwitchPoint] | None = None
-    # Only heating reads these. Hot water setpoints come with every dashboard.
-    activities: Activities | None = None
+    week: dict[str, list[dict]] | None
 
 
 @dataclass(frozen=True)
@@ -198,6 +191,9 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         for appliance in appliances:
             appliance_id = appliance["applianceId"]
             items[appliance_id] = appliance
+            # Without a pressure sensor, Remeha reports that the pressure is not OK.
+            if appliance.get("waterPressure") is None:
+                appliance["waterPressureOK"] = None
 
             if appliance_id not in technical_info:
                 technical_info[appliance_id] = (
@@ -318,53 +314,58 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         for appliance in appliances:
             for zone in appliance["climateZones"]:
                 await self._async_update_schedule(
+                    zone,
                     zone["climateZoneId"],
                     zone.get("activeHeatingClimateTimeProgramNumber"),
-                    self.api.async_get_heating_time_program,
-                    self.api.async_get_activities,
+                    self._async_read_heating_schedule,
                 )
             for zone in appliance["hotWaterZones"]:
                 await self._async_update_schedule(
+                    zone,
                     zone["hotWaterZoneId"],
                     zone.get("activeDwhTimeProgramNumber"),
-                    self.api.async_get_hot_water_time_program,
+                    self._async_read_hot_water_schedule,
                 )
+
+    async def _async_read_heating_schedule(self, zone: dict, program: int) -> dict:
+        zone_id = zone["climateZoneId"]
+        response = await self.api.async_get_heating_time_program(zone_id, program)
+        activities = await self.api.async_get_activities(zone_id)
+        return week_schedule(response, heating_activities(activities))
+
+    async def _async_read_hot_water_schedule(self, zone: dict, program: int) -> dict:
+        response = await self.api.async_get_hot_water_time_program(zone["hotWaterZoneId"], program)
+        return week_schedule(response, hot_water_activities(zone))
 
     async def _async_update_schedule(
         self,
+        zone: dict,
         zone_id: str,
         program: int | None,
-        read_program: Callable[[str, int], Awaitable[dict]],
-        read_activities: Callable[[str], Awaitable[list[dict]]] | None = None,
+        read: Callable[[dict, int], Awaitable[dict]],
     ) -> None:
         """Refresh a program periodically, or at once when another one becomes active."""
         if program is None:
             return
         attempt_time = monotonic()
+        week = None
         state = self._schedules.get(zone_id)
-        if state is None or state.program != program:
-            state = _ScheduleState(program, attempt_time)
-        elif attempt_time - state.last_attempt < SCHEDULE_INTERVAL_SECONDS:
-            return
+        if state is not None and state.program == program:
+            if attempt_time - state.last_attempt < SCHEDULE_INTERVAL_SECONDS:
+                return
+            week = state.week
 
-        state = replace(state, last_attempt=attempt_time)
         with _optional_read("schedule"):
-            points = parse_switch_points(await read_program(zone_id, program))
-            activities = None
-            if read_activities:
-                activities = heating_activities(await read_activities(zone_id))
-            state = replace(state, points=points, activities=activities)
-        self._schedules[zone_id] = state
+            # The thermostat waits for this read, so give up well before the API does.
+            async with asyncio.timeout(SCHEDULE_TIMEOUT_SECONDS):
+                week = await read(zone, program)
+        self._schedules[zone_id] = _ScheduleState(program, attempt_time, week)
 
     def get_schedule(self, zone_id: str, program: int | None) -> dict[str, list[dict]] | None:
         """Return the week of a zone's program, or None if that program was not read."""
         state = self._schedules.get(zone_id)
-        if state is None or state.program != program or state.points is None:
-            return None
-        activities = state.activities
-        if activities is None:
-            activities = hot_water_activities(self.items[zone_id])
-        return week_schedule(state.points, activities)
+        # A program selected in Home Assistant is shown before its schedule is read.
+        return state.week if state is not None and state.program == program else None
 
     def get_by_id(self, item_id: str):
         """Return item with the specified item id."""

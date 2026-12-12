@@ -1,6 +1,5 @@
 """Turn Remeha clock programs into weekly schedules in local wall-clock time."""
 
-from dataclasses import dataclass
 from datetime import time
 
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -10,62 +9,47 @@ MIDNIGHT = "00:00"
 Activities = dict[int | bool, tuple[str | None, float | None]]
 
 
-@dataclass(frozen=True)
-class SwitchPoint:
-    """The activity that starts at a local time on a weekday, with Monday as 0."""
-
-    day: int
-    time: str
-    activity: int | bool | None
-    setpoint: float | None
-
-
-def parse_switch_points(response: dict) -> list[SwitchPoint]:
-    """Read a program in week order, rejecting points that cannot be placed in the week."""
-    points = []
-    for point in response["switchPoints"] or []:
-        if point["day"] not in range(7):
-            raise ValueError("Unexpected day")
-        points.append(
-            SwitchPoint(
-                day=(point["day"] - 1) % 7,  # The API starts the week on Sunday.
-                time=time.fromisoformat(point["time"]).strftime("%H:%M"),
-                activity=point.get("activity", point.get("comfortActive")),
-                setpoint=point.get("customValue"),
-            )
-        )
-    return sorted(points, key=lambda point: (point.day, point.time))
-
-
 def heating_activities(response: list[dict]) -> Activities:
     """Skip the cooling activities, which reuse the same numbers."""
     return {
         activity["activityNumber"]: (activity.get("name"), activity.get("temperature"))
         for activity in response
-        if activity["type"] == "Heating"
+        if activity.get("type") == "Heating"
     }
 
 
 def hot_water_activities(zone: dict) -> Activities:
-    """Use the zone's current setpoints. A combi does not heat water in Eco."""
+    """Use the zone's own setpoints. A combi does not heat water in Eco."""
     eco = None if zone.get("dhwType") == "Combi" else zone.get("reducedSetpoint")
     return {True: ("Comfort", zone.get("comfortSetPoint")), False: ("Eco", eco)}
 
 
-def week_schedule(points: list[SwitchPoint], activities: Activities) -> dict[str, list[dict]]:
+def week_schedule(program: dict, activities: Activities) -> dict[str, list[dict]]:
     """List each day's activities, starting with the one still active at midnight."""
     week = {day: [] for day in DAYS}
-    entry = None
-    for point in points:
-        mode, setpoint = activities.get(point.activity, (None, None))
-        if point.setpoint is not None:
-            setpoint = point.setpoint
-        entry = {"time": point.time, "mode": mode, "setpoint": setpoint}
-        week[DAYS[point.day]].append(entry)
-
-    # Sunday's last activity continues into Monday.
+    for point in program["switchPoints"] or []:
+        # Skipping a point without a valid day or time would show the wrong activity.
+        if point["day"] not in range(7):
+            raise ValueError("Unexpected day")
+        activity = point.get("activity", point.get("comfortActive"))
+        mode, setpoint = activities.get(activity, (None, None))
+        custom = point.get("customValue")
+        # The API counts days from Sunday, which is the last day of this week.
+        week[DAYS[point["day"] - 1]].append(
+            {
+                "time": time.fromisoformat(point["time"]).strftime("%H:%M"),
+                "mode": mode,
+                "setpoint": setpoint if custom is None else custom,
+            }
+        )
     for entries in week.values():
-        if entry and (not entries or entries[0]["time"] != MIDNIGHT):
-            entries.insert(0, {**entry, "time": MIDNIGHT})
-        entry = entries[-1] if entries else None
+        entries.sort(key=lambda entry: entry["time"])
+
+    # The last activity of the week continues into Monday.
+    previous = next((entries[-1] for entries in reversed(week.values()) if entries), None)
+    if previous is not None:
+        for entries in week.values():
+            if not entries or entries[0]["time"] != MIDNIGHT:
+                entries.insert(0, {**previous, "time": MIDNIGHT})
+            previous = entries[-1]
     return week

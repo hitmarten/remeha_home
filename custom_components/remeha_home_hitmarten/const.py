@@ -275,18 +275,25 @@ HOT_WATER_ZONE_SENSOR_TYPES = [
     ),
 ]
 
-APPLIANCE_ONLINE = BinarySensorEntityDescription(
-    key="applianceOnline",
-    name="Online",
-    device_class=BinarySensorDeviceClass.CONNECTIVITY,
-    entity_category=EntityCategory.DIAGNOSTIC,
-)
-
-WATER_PRESSURE_PROBLEM = BinarySensorEntityDescription(
-    key="waterPressureOK",
-    name="Water Pressure Problem",
-    device_class=BinarySensorDeviceClass.PROBLEM,
-)
+APPLIANCE_BINARY_SENSOR_TYPES = [
+    (
+        BinarySensorEntityDescription(
+            key="applianceOnline",
+            name="Online",
+            device_class=BinarySensorDeviceClass.CONNECTIVITY,
+            entity_category=EntityCategory.DIAGNOSTIC,
+        ),
+        lambda value: value,
+    ),
+    (
+        BinarySensorEntityDescription(
+            key="waterPressureOK",
+            name="Water Pressure Problem",
+            device_class=BinarySensorDeviceClass.PROBLEM,
+        ),
+        lambda value: None if value is None else not value,
+    ),
+]
 
 CLIMATE_ZONE_BINARY_SENSOR_TYPES = [
     (

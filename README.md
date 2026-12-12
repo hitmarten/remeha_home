@@ -58,7 +58,7 @@ tuesday: ...
 
 - Times are local to the appliance. If a day has no switch at midnight, its `00:00` entry shows the mode carried over from the day before.
 - Heating uses the activity names and temperatures from the Remeha Home app. Hot water uses Comfort and Eco. A combi has no Eco setpoint. Values Remeha does not report are empty.
-- Schedules are read-only. Changes made in the app appear within about 15 minutes, and selecting another program updates the schedule on the next poll. If a read fails, the sensor keeps the last schedule for that program and tries again after 15 minutes. `schedule` is empty until the active program has been read.
+- Schedules are read-only. Changes to programs and setpoints appear within about 15 minutes, and selecting another program updates the schedule on the next poll. If a read fails, the sensor keeps the last schedule for that program and tries again after 15 minutes. `schedule` is empty until the active program has been read.
 - Home Assistant does not store the `schedule` attribute in its history.
 
 ### Upgrading Electric Seasonal Efficiency
