@@ -1,11 +1,17 @@
 """Coordinator for fetching the Remeha Home data."""
 
-from datetime import datetime, timedelta
+from datetime import date, timedelta
 from json import JSONDecodeError
 import logging
+from time import monotonic
 
-import asyncio
-from aiohttp import ClientError, ClientResponseError, ContentTypeError
+from aiohttp import (
+    ClientConnectionError,
+    ClientError,
+    ClientPayloadError,
+    ClientResponseError,
+    ContentTypeError,
+)
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
@@ -16,6 +22,9 @@ from .api import RemehaHomeAPI
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
+
+CONSUMPTION_INTERVAL_SECONDS = 15 * 60
+FAILURE_LIMIT = 3
 
 PRODUCER_STATS = [
     "energyConsumptionCH",
@@ -55,6 +64,38 @@ APPLIANCE_CONSUMPTION_DEFAULT_DATA = {
 }
 
 
+def _process_consumption_data(response: dict) -> dict:
+    """Return only reported metrics so omitted fields do not look like zeros."""
+    records = response["data"]
+    if not isinstance(records, list):
+        raise TypeError("Expected consumption records")
+    _LOGGER.debug("Consumption record count is %s", len(records))
+    if not records:
+        return {}
+
+    record = records[0]
+    totals = record.copy()
+    if "producerPerformanceStatistics" not in record:
+        # Some appliances only report aggregate energy readings.
+        if not record.keys() & APPLIANCE_CONSUMPTION_DEFAULT_DATA.keys():
+            raise ValueError("Missing consumption readings")
+        return totals
+
+    producers = record["producerPerformanceStatistics"]["producers"]
+    if not isinstance(producers, list):
+        raise TypeError("Expected producers")
+    for producer in producers:
+        energy_type = producer["energyType"]
+        for stat in PRODUCER_STATS:
+            value = producer.get(stat)
+            if isinstance(value, int | float):
+                key = f"{stat}{energy_type}"
+                totals[key] = totals.get(key, 0.0) + value
+        if "seasonalEfficiency" in producer:
+            totals[f"seasonalEfficiency{energy_type}"] = producer["seasonalEfficiency"]
+    return totals
+
+
 class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
     """Remeha Home update coordinator."""
 
@@ -70,130 +111,99 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self.items = {}
         self.device_info = {}
         self.technical_info = {}
-        self.appliance_consumption_data = {}
-        self.appliance_last_consumption_data_update = {}
+        self._last_consumption_attempt = {}
+        self._consumption_days = {}
+        self._consecutive_failures = 0
 
     async def _async_update_data(self):
         """Fetch data, keeping cloud exception details out of coordinator logs."""
         try:
-            return await self._async_poll_and_prepare_data()
+            data = await self._async_poll_and_prepare_data()
         except ContentTypeError:
             raise UpdateFailed("Cloud response did not contain JSON") from None
         except ClientResponseError as err:
-            raise UpdateFailed(f"Cloud request returned HTTP {err.status}") from None
+            if err.status == 401:
+                raise ConfigEntryAuthFailed("Cloud request returned HTTP 401") from None
+            return self._transient_failure(f"Cloud request returned HTTP {err.status}")
         except TimeoutError:
-            raise TimeoutError("Cloud request timed out") from None
+            if self.data is None:
+                raise TimeoutError("Cloud request timed out") from None
+            return self._transient_failure("Cloud request timed out")
+        except (ClientConnectionError, ClientPayloadError, ConnectionError):
+            return self._transient_failure("Cloud connection failed")
         except ClientError:
             raise UpdateFailed("Cloud request failed") from None
         except (KeyError, TypeError, ValueError):
             raise UpdateFailed("Unexpected cloud response") from None
 
-    async def _async_poll_and_prepare_data(self):
-        try:
-            async with asyncio.timeout(30):
-                data = await self.api.async_get_dashboard()
-        except ClientResponseError as err:
-            # Raising ConfigEntryAuthFailed will cancel future updates
-            # and start a config flow with SOURCE_REAUTH (async_step_reauth)
-            if err.status == 401:
-                raise ConfigEntryAuthFailed("Dashboard request returned HTTP 401") from None
-            raise
+        self._consecutive_failures = 0
+        return data
 
-        appliances = data["appliances"]
+    def _transient_failure(self, reason: str) -> dict:
+        """Keep a healthy snapshot available for two missed polls."""
+        self._consecutive_failures += 1
+        if (
+            self.data is None
+            or not self.last_update_success
+            or self._consecutive_failures >= FAILURE_LIMIT
+        ):
+            raise UpdateFailed(reason) from None
+        _LOGGER.debug("%s, using cached dashboard (failure %s)", reason, self._consecutive_failures)
+        return self.data
+
+    async def _async_read_consumption(self, appliance_id: str) -> dict | None:
+        """Isolate optional energy failures, allowing authentication errors through."""
+        try:
+            response = await self.api.async_get_consumption_data_for_today(appliance_id)
+            return _process_consumption_data(response)
+        except ConfigEntryAuthFailed:
+            raise
+        except (ContentTypeError, JSONDecodeError, UnicodeDecodeError):
+            _LOGGER.warning("Could not decode consumption response as JSON")
+        except ClientResponseError as err:
+            if err.status == 401:
+                raise
+            _LOGGER.warning("Consumption request returned HTTP %s", err.status)
+        except TimeoutError:
+            _LOGGER.warning("Consumption request timed out")
+        except (ClientError, ConnectionError):
+            _LOGGER.warning("Consumption request failed")
+        except Exception:
+            # Never log raw response contents or let malformed energy data disable climate.
+            _LOGGER.warning("Unexpected consumption response")
+        return None
+
+    async def _async_poll_and_prepare_data(self):
+        """Prepare all required data before polling energy and publishing the snapshot."""
+        dashboard = await self.api.async_get_dashboard()
+        appliances = [{**appliance} for appliance in dashboard["appliances"]]
         _LOGGER.debug("Dashboard appliance count is %s", len(appliances))
 
-        # Save the current time for appliance usage data updates
-        now = datetime.now()
-
+        # Loaded entities still query their IDs when a dashboard omits a zone.
+        items = self.items.copy()
+        device_info = self.device_info.copy()
+        technical_info = self.technical_info.copy()
         for appliance in appliances:
             appliance_id = appliance["applianceId"]
-            self.items[appliance_id] = appliance
+            items[appliance_id] = appliance
 
-            # Request appliance technical information the first time it is discovered
-            if appliance_id not in self.technical_info:
-                self.technical_info[appliance_id] = (
-                    await self.api.async_get_appliance_technical_information(
-                        appliance_id
-                    )
+            if appliance_id not in technical_info:
+                technical_info[appliance_id] = (
+                    await self.api.async_get_appliance_technical_information(appliance_id)
                 )
                 _LOGGER.debug("Technical information request succeeded")
 
-            # Only update appliance usage data every 15 minutes
-            if (appliance_id not in self.appliance_last_consumption_data_update) or (
-                now - self.appliance_last_consumption_data_update[appliance_id]
-                >= timedelta(minutes=14, seconds=45)
-            ):
-                try:
-                    consumption_data = (
-                        await self.api.async_get_consumption_data_for_today(
-                            appliance_id
-                        )
-                    )
-                    records = consumption_data["data"]
-                    _LOGGER.debug("Consumption record count is %s", len(records))
-                    if records:
-                        self.appliance_consumption_data[appliance_id] = (
-                            records[0]
-                        )
-                    else:
-                        _LOGGER.warning("Consumption request returned no records")
-                        self.appliance_consumption_data[appliance_id] = (
-                            APPLIANCE_CONSUMPTION_DEFAULT_DATA
-                        )
-
-                    if (
-                        "producerPerformanceStatistics"
-                        in self.appliance_consumption_data[appliance_id]
-                    ):
-                        for producer in self.appliance_consumption_data[appliance_id][
-                            "producerPerformanceStatistics"
-                        ]["producers"]:
-                            for producer_stat in PRODUCER_STATS:
-                                stat = f"{producer_stat}{producer["energyType"]}"
-                                value = producer.get(producer_stat, 0.0)
-                                if not isinstance(value, int | float):
-                                    value = 0.0
-
-                                self.appliance_consumption_data[appliance_id][stat] = (
-                                    self.appliance_consumption_data[appliance_id].get(
-                                        stat, 0.0
-                                    )
-                                    + value
-                                )
-
-                            self.appliance_consumption_data[appliance_id][
-                                f"seasonalEfficiency{producer["energyType"]}"
-                            ] = producer.get("seasonalEfficiency", 0.0)
-
-                    self.appliance_last_consumption_data_update[appliance_id] = now
-                except (ContentTypeError, JSONDecodeError, UnicodeDecodeError):
-                    _LOGGER.warning("Could not decode consumption response as JSON")
-                except ClientResponseError as err:
-                    _LOGGER.warning(
-                        "Consumption request returned HTTP %s", err.status
-                    )
-
-            # Get the cached consumption data for the appliance or use default values
-            if appliance_id in self.appliance_consumption_data:
-                appliance["consumptionData"] = self.appliance_consumption_data[
-                    appliance_id
-                ]
-            else:
-                appliance["consumptionData"] = APPLIANCE_CONSUMPTION_DEFAULT_DATA
-
-            self.device_info[appliance_id] = DeviceInfo(
+            device_info[appliance_id] = DeviceInfo(
                 identifiers={(DOMAIN, appliance_id)},
                 name=appliance["houseName"],
                 manufacturer="Remeha",
-                model=self.technical_info[appliance_id]["applianceName"],
+                model=technical_info[appliance_id]["applianceName"],
             )
 
             for climate_zone in appliance["climateZones"]:
                 climate_zone_id = climate_zone["climateZoneId"]
                 # This assumes that all climate zones for an appliance share the same gateway
-                gateways = self.technical_info[appliance_id][
-                    "internetConnectedGateways"
-                ]
+                gateways = technical_info[appliance_id]["internetConnectedGateways"]
 
                 if len(gateways) > 1:
                     _LOGGER.warning(
@@ -211,8 +221,8 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                         "softwareVersion": "Unknown",
                     }
 
-                self.items[climate_zone_id] = climate_zone
-                self.device_info[climate_zone_id] = DeviceInfo(
+                items[climate_zone_id] = climate_zone
+                device_info[climate_zone_id] = DeviceInfo(
                     identifiers={(DOMAIN, climate_zone_id)},
                     name=climate_zone["name"],
                     manufacturer="Remeha",
@@ -224,8 +234,8 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
 
             for hot_water_zone in appliance["hotWaterZones"]:
                 hot_water_zone_id = hot_water_zone["hotWaterZoneId"]
-                self.items[hot_water_zone_id] = hot_water_zone
-                self.device_info[hot_water_zone_id] = DeviceInfo(
+                items[hot_water_zone_id] = hot_water_zone
+                device_info[hot_water_zone_id] = DeviceInfo(
                     identifiers={(DOMAIN, hot_water_zone_id)},
                     name=hot_water_zone["name"],
                     manufacturer="Remeha",
@@ -233,7 +243,37 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                     via_device=(DOMAIN, appliance_id),
                 )
 
-        return data
+        await self._async_update_consumption(appliances)
+        self.items = items
+        self.device_info = device_info
+        self.technical_info = technical_info
+        return {**dashboard, "appliances": appliances}
+
+    async def _async_update_consumption(self, appliances: list[dict]) -> None:
+        """Refresh due readings and preserve omitted fields within the same day."""
+        attempts = self._last_consumption_attempt.copy()
+        days = self._consumption_days.copy()
+        for appliance in appliances:
+            appliance_id = appliance["applianceId"]
+            last_attempt = attempts.get(appliance_id)
+            reading = self.items.get(appliance_id, {}).get(
+                "consumptionData", APPLIANCE_CONSUMPTION_DEFAULT_DATA
+            )
+            now = monotonic()
+            if last_attempt is None or now - last_attempt >= CONSUMPTION_INTERVAL_SECONDS:
+                attempts[appliance_id] = now
+                # Match the local calendar day used by the daily energy request.
+                today = date.today()
+                fresh = await self._async_read_consumption(appliance_id)
+                if fresh is not None:
+                    if days.get(appliance_id) != today:
+                        reading = APPLIANCE_CONSUMPTION_DEFAULT_DATA
+                    reading = {**reading, **fresh}
+                    days[appliance_id] = today
+            appliance["consumptionData"] = reading.copy()
+
+        self._last_consumption_attempt = attempts
+        self._consumption_days = days
 
     def get_by_id(self, item_id: str):
         """Return item with the specified item id."""

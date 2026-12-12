@@ -1,11 +1,13 @@
 """Verify that cloud request failures can be logged without sensitive data."""
 
+import asyncio
 from http.cookies import SimpleCookie
 import json
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, MagicMock, create_autospec
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
 from aiohttp import (
+    ClientConnectionError,
     ClientResponse,
     ClientResponseError,
     ClientSession,
@@ -26,6 +28,39 @@ from remeha_fixtures import CLOUD_ERROR_MARKER, cloud_response_error, load_fixtu
 
 class APIErrorTest(IsolatedAsyncioTestCase):
     """Keep sensitive identifiers and response bodies out of error reporting."""
+
+    async def test_read_deadlines_include_response_body(self) -> None:
+        """Expire each read's 30-second budget while decoding its response."""
+        session = create_autospec(OAuth2Session, instance=True)
+        response = MagicMock(spec=ClientResponse)
+
+        async def read_body():
+            await asyncio.sleep(0)
+
+        session.async_request.return_value = response
+        api = RemehaHomeAPI(session)
+        for read, args in (
+            (api.async_get_dashboard, ()),
+            (api.async_get_appliance_technical_information, ("test-appliance",)),
+            (api.async_get_consumption_data_for_today, ("test-appliance",)),
+        ):
+            with self.subTest(read=read.__name__):
+                response.json = AsyncMock(side_effect=read_body)
+                with (
+                    patch("asyncio.timeout", return_value=asyncio.timeout(0)) as timeout,
+                    self.assertRaises(TimeoutError),
+                ):
+                    await read(*args)
+                timeout.assert_called_once_with(30)
+                response.json.assert_awaited_once()
+
+    async def test_connection_error_preserves_classification(self) -> None:
+        """Expose a connection failure to the coordinator without any raw details."""
+        session = create_autospec(OAuth2Session, instance=True)
+        session.async_request.side_effect = ClientConnectionError(CLOUD_ERROR_MARKER)
+        with self.assertRaises(ClientConnectionError) as raised:
+            await RemehaHomeAPI(session).async_get_dashboard()
+        self.assertNotIn(CLOUD_ERROR_MARKER, str(raised.exception))
 
     async def test_device_request_failure_preserves_only_http_status(self) -> None:
         """A failed write exposes its status without the device URL or message."""
