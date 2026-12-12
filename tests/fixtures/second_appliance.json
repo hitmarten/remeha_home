@@ -1,0 +1,18 @@
+{
+  "applianceId": "other-appliance",
+  "houseName": "Other Home",
+  "climateZones": [
+    {
+      "climateZoneId": "other-climate-zone",
+      "name": "Other Climate Zone",
+      "activeComfortDemand": "Idle"
+    }
+  ],
+  "hotWaterZones": [
+    {
+      "hotWaterZoneId": "other-hot-water-zone",
+      "name": "Other Hot Water Zone",
+      "dhwStatus": "Idle"
+    }
+  ]
+}

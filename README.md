@@ -108,6 +108,8 @@ See [AGENTS.md](AGENTS.md) for a map of the integration and guidance on test fix
 
 The test suite builds the release ZIP and extracts it into a temporary Home Assistant directory. To build the same archive locally, run `python3 scripts/build_release.py <tag> /tmp/remeha-release` with the candidate tag. The ZIP contains the integration files at its root. Only the packaged manifest receives the tag.
 
+Before upload, the build reopens the ZIP and checks its integrity, HACS filename, integration entry point, domain and release tag.
+
 Before a stable release, use a test instance with v0.1.9 installed through HACS.
 
 1. Record the device and entity IDs, then upgrade to the candidate through HACS and restart Home Assistant.

@@ -17,7 +17,12 @@ jobs:
       - name: "Checkout the repository"
         uses: "actions/checkout@v4.1.0"
 
-      - name: "Build the HACS release ZIP"
+      - name: "Set up Python"
+        uses: actions/setup-python@v4.7.1
+        with:
+          python-version: "3.12"
+
+      - name: "Build and verify the HACS release ZIP"
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: python3 scripts/build_release.py "$RELEASE_TAG" dist

@@ -181,7 +181,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                 )
                 _LOGGER.debug("Technical information request succeeded")
 
-            fields = {
+            appliance_fields = {
                 "identifiers": {(DOMAIN, appliance_id)},
                 "name": appliance["houseName"],
                 "manufacturer": "Remeha",
@@ -229,30 +229,30 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                     "manufacturer": "Remeha",
                     "model": "Hot Water Zone",
                 }
-            pending_devices.append((appliance_id, fields, zones))
+            pending_devices.append((appliance_id, appliance_fields, zones))
 
         await self._async_update_consumption(appliances)
 
         # Wait for the complete snapshot before making any registry changes.
         device_info = self.device_info.copy()
-        for appliance_id, fields, zones in pending_devices:
-            parent = self._register_appliance(appliance_id, fields)
-            device_info[appliance_id] = DeviceInfo(**fields)
-            for zone_id, zone in zones.items():
-                device_info[zone_id] = DeviceInfo(**zone, **parent)
+        for appliance_id, appliance_fields, zones in pending_devices:
+            zone_link_fields = self._register_appliance(appliance_id, appliance_fields)
+            device_info[appliance_id] = DeviceInfo(**appliance_fields)
+            for zone_id, zone_fields in zones.items():
+                device_info[zone_id] = DeviceInfo(**zone_fields, **zone_link_fields)
 
         self.items = items
         self.device_info = device_info
         self.technical_info = technical_info
         return {**dashboard, "appliances": appliances}
 
-    def _register_appliance(self, appliance_id: str, fields: dict) -> dict:
+    def _register_appliance(self, appliance_id: str, appliance_fields: dict) -> dict:
         """Register once per entry load and select the supported zone link field."""
         if self.config_entry is None:
             return {}
         if appliance_id not in self._appliance_device_ids:
             device = device_registry.async_get(self.hass).async_get_or_create(
-                config_entry_id=self.config_entry.entry_id, **fields
+                config_entry_id=self.config_entry.entry_id, **appliance_fields
             )
             self._appliance_device_ids[appliance_id] = device.id
         if "via_device_id" in DeviceInfo.__annotations__:

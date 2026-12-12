@@ -1,6 +1,5 @@
 """Check device registration independently of appliance sensor setup."""
 
-from copy import deepcopy
 import logging
 from unittest.mock import patch
 
@@ -9,7 +8,12 @@ from homeassistant.const import Platform
 from homeassistant.helpers import device_registry, entity_registry
 
 from custom_components.remeha_home_hitmarten.const import DOMAIN
-from remeha_fixtures import HomeAssistantTestCase, cloud_response_error, make_config_entry
+from remeha_fixtures import (
+    HomeAssistantTestCase,
+    cloud_response_error,
+    load_fixture,
+    make_config_entry,
+)
 
 
 class DeviceLinkTest(HomeAssistantTestCase):
@@ -18,7 +22,7 @@ class DeviceLinkTest(HomeAssistantTestCase):
     async def test_failed_first_refresh_does_not_register_appliances(self) -> None:
         """A failure after preparing the first appliance must leave no orphan."""
         self.api.async_get_dashboard.return_value["appliances"].append(
-            {"applianceId": "other-appliance"}
+            load_fixture("second_appliance.json")
         )
         technical = self.api.async_get_appliance_technical_information
         technical.side_effect = [technical.return_value, cloud_response_error(503)]
@@ -34,12 +38,9 @@ class DeviceLinkTest(HomeAssistantTestCase):
 
     async def test_first_zone_registration_links_each_appliance(self) -> None:
         """Load just one entity per zone, before any appliance sensors can repair links."""
-        appliances = self.api.async_get_dashboard.return_value["appliances"]
-        second = deepcopy(appliances[0])
-        second["applianceId"] = "other-appliance"
-        second["climateZones"][0]["climateZoneId"] = "other-climate-zone"
-        second["hotWaterZones"][0]["hotWaterZoneId"] = "other-hot-water-zone"
-        appliances.append(second)
+        self.api.async_get_dashboard.return_value["appliances"].append(
+            load_fixture("second_appliance.json")
+        )
 
         entry = make_config_entry("Test Home", minor_version=2)
         with (
