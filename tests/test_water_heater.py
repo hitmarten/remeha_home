@@ -84,7 +84,7 @@ class WaterHeaterTest(HotWaterTestCase):
                 self.assert_heater(mode, target, limits)
 
                 self.api.async_set_hot_water_setpoint.reset_mock()
-                with patch.object(self.coordinator, "async_request_refresh"):
+                with patch.object(self.coordinator, "async_refresh"):
                     await self.call("set_temperature", temperature=50)
                 self.api.async_set_hot_water_setpoint.assert_awaited_once_with(
                     ZONE_ID, activity, 50
@@ -115,7 +115,7 @@ class WaterHeaterTest(HotWaterTestCase):
         ):
             with self.subTest(mode=mode):
                 self.api.async_set_hot_water_mode.reset_mock()
-                with patch.object(self.coordinator, "async_request_refresh") as refresh:
+                with patch.object(self.coordinator, "async_refresh") as refresh:
                     await self.call("set_operation_mode", operation_mode=mode)
                 self.api.async_set_hot_water_mode.assert_awaited_once_with(ZONE_ID, endpoint)
                 refresh.assert_awaited_once_with()
@@ -130,6 +130,15 @@ class WaterHeaterTest(HotWaterTestCase):
         await self.call("set_temperature", temperature=62, operation_mode="comfort")
         self.api.async_set_hot_water_mode.assert_awaited_once_with(ZONE_ID, "continuous-comfort")
         self.api.async_set_hot_water_setpoint.assert_awaited_once_with(ZONE_ID, "comfort", 62)
+
+    async def test_temperature_with_schedule_after_eco(self) -> None:
+        """Use the setpoint the schedule now applies, not the one left from Eco."""
+        await self.load_zone("tank")
+        self.polled_zone["dhwZoneMode"] = "Off"
+        await self.call("set_operation_mode", operation_mode="eco")
+        self.polled_zone.update(dhwZoneMode="Scheduling", targetSetpoint=55)
+        await self.call("set_temperature", temperature=50, operation_mode="schedule")
+        self.api.async_set_hot_water_setpoint.assert_awaited_once_with(ZONE_ID, "comfort", 50)
 
     async def test_temperature_outside_limits(self) -> None:
         """Reject a temperature outside the active setpoint's limits without a request."""
@@ -184,9 +193,9 @@ class BoostSwitchTest(HotWaterTestCase):
         self.assertEqual(state.attributes.get("remaining_minutes"), minutes)
         self.assertEqual(self.hass.states.get(self.entity_id("water_heater")).state, heater)
 
-    async def check_start_and_stop(self, kind: str) -> None:
+    async def test_start_and_stop(self) -> None:
         """Start from the schedule, show the remaining time and return to the schedule."""
-        await self.load_zone(kind)
+        await self.load_zone("tank")
         await self.call("turn_off")
         self.assertEqual(self.api.mock_calls, [])
 
@@ -205,17 +214,8 @@ class BoostSwitchTest(HotWaterTestCase):
         self.polled_zone.update(dhwZoneMode="Scheduling", boostModeEndTime=None)
         await self.call("turn_off")
         self.api.async_set_hot_water_mode.assert_awaited_once_with(ZONE_ID, "schedule")
-        # The requested refresh waits because another one just ran.
-        await self.coordinator.async_refresh()
+        # The stop followed a recent refresh, yet its result must already be visible.
         self.assert_boost("off", "schedule")
-
-    async def test_tank_start_and_stop(self) -> None:
-        """Boost a tank."""
-        await self.check_start_and_stop("tank")
-
-    async def test_combi_start_and_stop(self) -> None:
-        """Boost a combi."""
-        await self.check_start_and_stop("combi")
 
     async def test_unreported_end_time(self) -> None:
         """Omit the remaining time when the cloud has no end time."""

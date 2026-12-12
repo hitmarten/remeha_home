@@ -167,7 +167,12 @@ class RemehaHomeWaterHeaterEntity(CoordinatorEntity, WaterHeaterEntity):
             # Home Assistant does not check water heater limits itself.
             if not self.min_temp <= temperature <= self.max_temp:
                 raise ServiceValidationError(
-                    f"Temperature must be between {self.min_temp} and {self.max_temp} °C"
+                    translation_domain=DOMAIN,
+                    translation_key="hot_water_temperature_out_of_range",
+                    translation_placeholders={
+                        "min_temp": str(self.min_temp),
+                        "max_temp": str(self.max_temp),
+                    },
                 )
             activity = self._activity
             await self._async_write(
@@ -195,4 +200,5 @@ class RemehaHomeWaterHeaterEntity(CoordinatorEntity, WaterHeaterEntity):
             self.async_write_ha_state()
             raise
 
-        await self.coordinator.async_request_refresh()
+        # Skip the refresh cooldown: the next command may depend on targetSetpoint.
+        await self.coordinator.async_refresh()

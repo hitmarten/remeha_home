@@ -43,5 +43,13 @@
                 }
             }
         }
+    },
+    "exceptions": {
+        "boost_requires_schedule": {
+            "message": "Le mode Boost ne peut démarrer qu'en mode Programme."
+        },
+        "hot_water_temperature_out_of_range": {
+            "message": "La température doit être comprise entre {min_temp} et {max_temp} °C."
+        }
     }
 }

@@ -43,5 +43,13 @@
                 }
             }
         }
+    },
+    "exceptions": {
+        "boost_requires_schedule": {
+            "message": "Boost kan alleen starten in de modus Klokprogramma."
+        },
+        "hot_water_temperature_out_of_range": {
+            "message": "De temperatuur moet tussen {min_temp} en {max_temp} °C liggen."
+        }
     }
 }

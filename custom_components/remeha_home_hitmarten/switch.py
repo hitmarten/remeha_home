@@ -1,7 +1,6 @@
 """Platform for switch integration."""
 
 from __future__ import annotations
-from datetime import UTC
 import logging
 from math import ceil
 
@@ -162,7 +161,7 @@ class RemehaHomeBoostSwitch(RemehaHomeSwitch):
         end = dt_util.parse_datetime(self._data.get("boostModeEndTime") or "")
         if not self.is_on or end is None:
             return None
-        seconds = (end.replace(tzinfo=UTC) - dt_util.utcnow()).total_seconds()
+        seconds = (end - dt_util.utcnow()).total_seconds()
         # An unset end time is reported as a date in the year 1.
         return {"remaining_minutes": ceil(seconds / 60)} if seconds > 0 else None
 
@@ -171,13 +170,16 @@ class RemehaHomeBoostSwitch(RemehaHomeSwitch):
         if self.is_on:
             return
         if self._data["dhwZoneMode"] != "Scheduling":
-            raise ServiceValidationError("Boost can only start in Schedule mode")
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="boost_requires_schedule"
+            )
         await self.api.async_set_hot_water_mode(self.zone_id, "boost")
-        await self.coordinator.async_request_refresh()
+        # Skip the refresh cooldown so an immediate stop sees the running boost.
+        await self.coordinator.async_refresh()
 
     async def async_turn_off(self, **kwargs):
         """Stop a running boost and resume the schedule."""
         if not self.is_on:
             return
         await self.api.async_set_hot_water_mode(self.zone_id, "schedule")
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh()
