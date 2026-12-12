@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import logging
+from math import ceil
 
 
 from homeassistant.components.switch import (
@@ -11,9 +12,11 @@ from homeassistant.components.switch import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+import homeassistant.util.dt as dt_util
 
 from .api import RemehaHomeAPI
 from .const import DOMAIN
@@ -38,6 +41,14 @@ async def async_setup_entry(
                 RemehaHomeFireplaceModeSwitch(api, coordinator, climate_zone_id)
             )
 
+        for hot_water_zone in appliance["hotWaterZones"]:
+            if hot_water_zone.get("capabilityBoostMode"):
+                entities.append(
+                    RemehaHomeBoostSwitch(
+                        api, coordinator, hot_water_zone["hotWaterZoneId"]
+                    )
+                )
+
     async_add_entities(entities)
 
 
@@ -50,23 +61,23 @@ class RemehaHomeSwitch(CoordinatorEntity, SwitchEntity):
         self,
         api: RemehaHomeAPI,
         coordinator: RemehaHomeUpdateCoordinator,
-        climate_zone_id: str,
+        zone_id: str,
         entity_description: SwitchEntityDescription,
     ) -> None:
         """Create a Remeha Home switch entity."""
         super().__init__(coordinator)
         self.api = api
-        self.climate_zone_id = climate_zone_id
+        self.zone_id = zone_id
         self.entity_description = entity_description
 
         self._attr_unique_id = "_".join(
-            [DOMAIN, self.climate_zone_id, entity_description.key]
+            [DOMAIN, self.zone_id, entity_description.key]
         )
 
     @property
     def _data(self):
-        """Return the climate zone data for this switch."""
-        return self.coordinator.get_by_id(self.climate_zone_id)
+        """Return the zone data for this switch."""
+        return self.coordinator.get_by_id(self.zone_id)
 
     @property
     def is_on(self) -> bool:
@@ -76,7 +87,7 @@ class RemehaHomeSwitch(CoordinatorEntity, SwitchEntity):
     @property
     def device_info(self) -> DeviceInfo:
         """Return device info for this device."""
-        return self.coordinator.get_device_info(self.climate_zone_id)
+        return self.coordinator.get_device_info(self.zone_id)
 
 
 class RemehaHomeFireplaceModeSwitch(RemehaHomeSwitch):
@@ -110,11 +121,65 @@ class RemehaHomeFireplaceModeSwitch(RemehaHomeSwitch):
     async def async_turn_on(self, **kwargs):
         """Turn the entity on."""
         _LOGGER.debug("Enable fireplace mode")
-        await self.api.async_set_fireplace_mode(self.climate_zone_id, True)
+        await self.api.async_set_fireplace_mode(self.zone_id, True)
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs):
         """Turn the entity off."""
         _LOGGER.debug("Disable fireplace mode")
-        await self.api.async_set_fireplace_mode(self.climate_zone_id, False)
+        await self.api.async_set_fireplace_mode(self.zone_id, False)
         await self.coordinator.async_request_refresh()
+
+
+class RemehaHomeBoostSwitch(RemehaHomeSwitch):
+    """Start or stop a hot water boost, which Remeha times."""
+
+    _attr_icon = "mdi:water-boiler"
+
+    def __init__(
+        self,
+        api: RemehaHomeAPI,
+        coordinator: RemehaHomeUpdateCoordinator,
+        hot_water_zone_id: str,
+    ) -> None:
+        """Create a Remeha Home hot water boost switch entity."""
+        super().__init__(
+            api,
+            coordinator,
+            hot_water_zone_id,
+            SwitchEntityDescription(key="boost", name="Boost"),
+        )
+
+    @property
+    def is_on(self) -> bool:
+        """Return whether the zone is boosting."""
+        return self._data["dhwZoneMode"] == "Boost"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, int] | None:
+        """Return the remaining time of a running boost, if reported."""
+        end = dt_util.parse_datetime(self._data.get("boostModeEndTime") or "")
+        if not self.is_on or end is None:
+            return None
+        seconds = (end - dt_util.utcnow()).total_seconds()
+        # An unset end time is reported as a date in the year 1.
+        return {"remaining_minutes": ceil(seconds / 60)} if seconds > 0 else None
+
+    async def async_turn_on(self, **kwargs):
+        """Start a boost, which Remeha only accepts while following the schedule."""
+        if self.is_on:
+            return
+        if self._data["dhwZoneMode"] != "Scheduling":
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="boost_requires_schedule"
+            )
+        await self.api.async_set_hot_water_mode(self.zone_id, "boost")
+        # Skip the refresh cooldown so an immediate stop sees the running boost.
+        await self.coordinator.async_refresh()
+
+    async def async_turn_off(self, **kwargs):
+        """Stop a running boost and resume the schedule."""
+        if not self.is_on:
+            return
+        await self.api.async_set_hot_water_mode(self.zone_id, "schedule")
+        await self.coordinator.async_refresh()

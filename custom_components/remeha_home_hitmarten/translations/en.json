@@ -37,6 +37,23 @@
                     }
                 }
             }
+        },
+        "water_heater": {
+            "hot_water": {
+                "state": {
+                    "schedule": "Schedule",
+                    "comfort": "Comfort",
+                    "eco": "Eco"
+                }
+            }
+        }
+    },
+    "exceptions": {
+        "boost_requires_schedule": {
+            "message": "Boost can only start in Schedule mode."
+        },
+        "hot_water_temperature_out_of_range": {
+            "message": "The temperature must be between {min_temp} and {max_temp} °C."
         }
     }
 }
