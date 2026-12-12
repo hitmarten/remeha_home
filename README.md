@@ -13,7 +13,7 @@ You can simply log in using the credentials that you would use in the respective
         - Auto mode: the thermostat will follow the clock program.
         If the target temperature is changed, it will temporarily override the clock program until the next target temperature change in the schedule.
         - Heat mode: the thermostat will be set to manual mode and continuously hold the set temperature.
-        - Off mode: the thermostat is disabled.
+        - Off mode keeps frost protection active.
     - Three presets for the three clock programs available in the Remeha Home app.
     When a preset is selected, the integration will automatically switch the climate zone to auto mode to make sure the preset is applied.
 - Each climate zone also exposes the following sensors/switches:
@@ -27,6 +27,11 @@ You can simply log in using the credentials that you would use in the respective
     - The water pressure
     - Daily energy consumed and delivered, including electricity and natural gas where reported (disabled by default)
     - Electric Seasonal Efficiency, the unitless ratio reported by Remeha (disabled by default). This is separate from a coefficient of performance (COP) calculated from one day's energy totals.
+
+### Turning on a thermostat in automations
+When a zone is off, `climate.turn_on` switches it to Auto and resumes its active clock program. If the zone is already on, the action leaves manual settings, schedules and temporary temperature overrides unchanged. It also leaves zones with an unknown mode unchanged.
+
+To start manual heating, use `climate.set_hvac_mode` with `hvac_mode: heat`. To cancel a temporary override and resume the schedule, use `hvac_mode: auto`.
 
 ### Daily energy readings
 The integration checks energy every 15 minutes using Home Assistant's local date. A counter stays unknown until its first reading. If data is incomplete or Remeha corrects a total downward, the sensor keeps the highest confirmed value for that day. This prevents a false meter reset, but the displayed total can exceed the corrected value.

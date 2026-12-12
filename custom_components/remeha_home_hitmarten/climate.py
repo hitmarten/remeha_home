@@ -196,25 +196,35 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         """Set new operation mode."""
         _LOGGER.debug("Setting operation mode to %s", hvac_mode)
 
-        # Temporarily override the coordinator state until the next poll
-        self._data["zoneMode"] = HVAC_MODE_TO_REMEHA_MODE.get(hvac_mode)
-        self.async_write_ha_state()
-
-        if hvac_mode == HVACMode.AUTO:
-            await self.api.async_set_schedule(
-                self.climate_zone_id,
-                self._data["activeHeatingClimateTimeProgramNumber"],
-            )
-        elif hvac_mode == HVACMode.HEAT:
-            await self.api.async_set_manual(
-                self.climate_zone_id, self._data["setPoint"]
-            )
-        elif hvac_mode == HVACMode.OFF:
-            await self.api.async_set_off(self.climate_zone_id)
-        else:
+        if hvac_mode not in HVAC_MODE_TO_REMEHA_MODE:
             raise NotImplementedError()
 
+        # A poll may replace this zone while the write is in flight.
+        zone = self._data
+        previous_mode = zone["zoneMode"]
+        zone["zoneMode"] = HVAC_MODE_TO_REMEHA_MODE[hvac_mode]
+        self.async_write_ha_state()
+
+        try:
+            if hvac_mode == HVACMode.AUTO:
+                await self.api.async_set_schedule(
+                    self.climate_zone_id, zone["activeHeatingClimateTimeProgramNumber"]
+                )
+            elif hvac_mode == HVACMode.HEAT:
+                await self.api.async_set_manual(self.climate_zone_id, zone["setPoint"])
+            elif hvac_mode == HVACMode.OFF:
+                await self.api.async_set_off(self.climate_zone_id)
+        except Exception:
+            zone["zoneMode"] = previous_mode
+            self.async_write_ha_state()
+            raise
+
         await self.coordinator.async_request_refresh()
+
+    async def async_turn_on(self) -> None:
+        """Resume the active clock program only when leaving frost protection."""
+        if self.hvac_mode == HVACMode.OFF:
+            await self.async_set_hvac_mode(HVACMode.AUTO)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set new preset mode."""
@@ -224,18 +234,37 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
 
         _LOGGER.debug("Setting preset mode to %s", preset_mode)
         target_preset = PRESET_MODE_TO_PRESET_INDEX[preset_mode]
-        previous_hvac_mode = self.hvac_mode
+        zone = self._data
+        previous_mode = zone["zoneMode"]
+        previous_program = zone["activeHeatingClimateTimeProgramNumber"]
+        needs_schedule = self.hvac_mode != HVACMode.AUTO
 
-        self._data["zoneMode"] = HVAC_MODE_TO_REMEHA_MODE.get(HVACMode.AUTO)
-        self._data["activeHeatingClimateTimeProgramNumber"] = target_preset
+        zone["zoneMode"] = HVAC_MODE_TO_REMEHA_MODE[HVACMode.AUTO]
+        zone["activeHeatingClimateTimeProgramNumber"] = target_preset
         self.async_write_ha_state()
 
-        # Switch the selected heating time program
-        await self.api.async_activate_heating_time_program(
-            self.climate_zone_id, target_preset
-        )
-        # Automatically make sure the mode is set to schedule
-        if previous_hvac_mode != HVACMode.AUTO:
-            await self.api.async_set_schedule(self.climate_zone_id, target_preset)
+        try:
+            await self.api.async_activate_heating_time_program(
+                self.climate_zone_id, target_preset
+            )
+        except Exception:
+            zone["zoneMode"] = previous_mode
+            zone["activeHeatingClimateTimeProgramNumber"] = previous_program
+            self.async_write_ha_state()
+            raise
+
+        if needs_schedule:
+            try:
+                await self.api.async_set_schedule(self.climate_zone_id, target_preset)
+            except Exception:
+                # Activation succeeded. Undo only the rejected mode before a
+                # refresh can reuse the cached zone during a cloud outage.
+                zone["zoneMode"] = previous_mode
+                self.async_write_ha_state()
+                try:
+                    await self.coordinator.async_refresh()
+                except Exception:
+                    _LOGGER.warning("Could not refresh after a partial program change")
+                raise
 
         await self.coordinator.async_request_refresh()
