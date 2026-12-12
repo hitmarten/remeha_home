@@ -173,7 +173,7 @@ If the dashboard reports `capabilityTemporaryOverrideEndTime: true` for the zone
 }
 ```
 
-The dashboard returns the end time in `temporaryOverride.endTime`. A date in year 1 means no end time is set.
+The dashboard returns the end time, also in UTC, in `temporaryOverride.endTime`. A date in year 1 means no end time is set.
 
 ## POST `/climate-zones/{climate_zone_id}/modes/anti-frost`
 Set the climate zone to anti-frost (off) mode.

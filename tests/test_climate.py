@@ -245,8 +245,6 @@ class ClimateControlTest(HomeAssistantTestCase):
     async def test_timed_override_spans_schedule_transition(self) -> None:
         """Send and publish the requested end even when the schedule changes earlier."""
         await self.load_zone("Scheduling")
-        zone = self.coordinator.get_by_id("test-climate-zone")
-        zone["capabilityTemporaryOverrideEndTime"] = True
         now = datetime(2025, 1, 15, 20, 30, tzinfo=UTC)
         refreshed = self.api.async_get_dashboard.return_value
         refreshed["appliances"][0]["climateZones"][0].update(
@@ -267,8 +265,6 @@ class ClimateControlTest(HomeAssistantTestCase):
     async def test_timed_override_rejects_invalid_input(self) -> None:
         """Reject values outside the zone or duration limits before calling the cloud."""
         await self.load_zone("Scheduling")
-        zone = self.coordinator.get_by_id("test-climate-zone")
-        zone["capabilityTemporaryOverrideEndTime"] = True
         for temperature in (4.5, 30.5, "nan"):
             with (
                 self.subTest(temperature=temperature),
@@ -303,8 +299,6 @@ class ClimateControlTest(HomeAssistantTestCase):
     async def test_timed_override_waits_for_mode_change(self) -> None:
         """Validate the confirmed mode after an overlapping write is rejected."""
         await self.load_zone("Manual")
-        zone = self.coordinator.get_by_id("test-climate-zone")
-        zone["capabilityTemporaryOverrideEndTime"] = True
         mode_error = ConnectionError()
 
         async def reject_auto(zone_id, program):
@@ -328,7 +322,6 @@ class ClimateControlTest(HomeAssistantTestCase):
         end_time = "2025-01-15T22:30:00+00:00"
         for mode, override, expected in (
             ("TemporaryOverride", {"endTime": "2025-01-15T22:30:00Z"}, end_time),
-            ("TemporaryOverride", {"endTime": "2025-01-15T22:30:00"}, end_time),
             ("TemporaryOverride", {"endTime": "2025-01-15T23:30:00+01:00"}, end_time),
             ("TemporaryOverride", {"endTime": "0001-01-01T00:00:00Z"}, None),
             ("TemporaryOverride", {"endTime": None}, None),

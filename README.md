@@ -39,15 +39,15 @@ Use `remeha_home_hitmarten.set_temporary_override` to hold a temperature for 1 m
 ```yaml
 action: remeha_home_hitmarten.set_temporary_override
 target:
-  entity_id: climate.living_room
+  entity_id: climate.study
 data:
-  temperature: 21
-  duration: "01:30:00"
+  temperature: 19.5
+  duration: "03:00:00"
 ```
 
-Enter the temperature in °C, within the zone's limits. The override continues through schedule changes until its end time. Running the action again replaces the current override.
+Enter the temperature in °C, within the zone's limits. The override continues through schedule changes until its end time. Running the action again replaces the current override. Changing the zone in the Remeha Home app can change the end time.
 
-The climate entity's `override_end_time` attribute shows the end time reported by Remeha, in UTC. It is empty when no override is active. Changing the target temperature in Auto with `climate.set_temperature` or the thermostat card still lasts until the next schedule change.
+The climate entity's `override_end_time` attribute shows the end time reported by Remeha, in UTC. It can take about a minute to update after you run the action, and is empty when no override is active. Changing the target temperature in Auto with `climate.set_temperature` or the thermostat card still lasts until the next schedule change.
 
 ### Daily energy readings
 The integration checks energy every 15 minutes using Home Assistant's local date. A counter stays unknown until its first reading. If data is incomplete or Remeha corrects a total downward, the sensor keeps the highest confirmed value for that day. This prevents a false meter reset, but the displayed total can exceed the corrected value.

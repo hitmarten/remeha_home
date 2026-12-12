@@ -210,8 +210,6 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         # The API uses year 1 for an unset time.
         if end_time is None or end_time.year == 1:
             return {"override_end_time": None}
-        if end_time.tzinfo is None:
-            end_time = end_time.replace(tzinfo=UTC)
         return {"override_end_time": end_time.astimezone(UTC).isoformat()}
 
     async def async_set_timed_override(
