@@ -62,6 +62,10 @@ Click the button or follow the instructions.
 
 If you previously installed this fork manually in `custom_components/remeha_home`, rename that folder to `remeha_home_hitmarten` before updating. Restart Home Assistant after copying the files.
 
+### Upgrading from v0.1.9
+
+Keep your existing integration entry when updating. On startup, the integration links each climate and hot-water zone to its appliance and repairs missing links. Existing device and entity IDs, including entity IDs you renamed, stay the same.
+
 ## Setup
 1. In Home Assitant click on `Configuration`
 1. Click on `Devices & Services`
@@ -99,3 +103,15 @@ CI runs the suite against the pinned Home Assistant version and the official sta
 For manual Home Assistant testing, run `scripts/develop` and open `http://localhost:8123`. This instance uses the repository's `config/` directory.
 
 See [AGENTS.md](AGENTS.md) for a map of the integration and guidance on test fixtures.
+
+### Verifying a HACS release
+
+The test suite builds the release ZIP and extracts it into a temporary Home Assistant directory. To build the same archive locally, run `python3 scripts/build_release.py <tag> /tmp/remeha-release` with the candidate tag. The ZIP contains the integration files at its root. Only the packaged manifest receives the tag.
+
+Before upload, the build reopens the ZIP and checks its integrity, HACS filename, integration entry point, domain and release tag.
+
+Before a stable release, use a test instance with v0.1.9 installed through HACS.
+
+1. Record the device and entity IDs, then upgrade to the candidate through HACS and restart Home Assistant.
+2. Check that `custom_components/remeha_home_hitmarten/manifest.json` contains the candidate tag and the integration loads.
+3. Confirm that both zone types link to the correct appliance and that the original IDs remain without duplicates after a reload.
