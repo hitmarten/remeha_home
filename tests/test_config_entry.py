@@ -14,9 +14,26 @@ from remeha_fixtures import (
     HomeAssistantTestCase,
     cloud_response_error,
     dashboard_unauthorized_error,
+    load_fixture,
     make_config_entry,
     mock_remeha_api,
 )
+
+
+class ConfigEntryFirstRefreshTest(HomeAssistantTestCase):
+    """Exercise setup without a cached dashboard."""
+
+    async def test_transient_first_refresh_schedules_retry(self) -> None:
+        """A missing first snapshot leaves Home Assistant waiting to retry setup."""
+        self.api.async_get_dashboard.side_effect = TimeoutError(CLOUD_ERROR_MARKER)
+        entry = make_config_entry("Test Home", minor_version=2)
+        with self.assertLogs(level="DEBUG") as logs:
+            await self.hass.config_entries.async_add(entry)
+            await self.hass.async_block_till_done()
+
+        self.assertEqual(entry.state, ConfigEntryState.SETUP_RETRY)
+        self.assertNotIn(entry.entry_id, self.hass.data[DOMAIN])
+        self.assertNotIn(CLOUD_ERROR_MARKER, "\n".join(logs.output))
 
 
 class ConfigEntryMigrationTest(HomeAssistantTestCase):
@@ -156,6 +173,12 @@ class ConfigEntryTest(HomeAssistantTestCase):
 
         self.api.async_get_dashboard.side_effect = cloud_response_error(503)
         coordinator = self.hass.data[DOMAIN][self.entry.entry_id]["coordinator"]
+        for _ in range(2):
+            await coordinator.async_refresh()
+            self.assertEqual(
+                await diagnostics.async_get_config_entry_diagnostics(self.hass, self.entry),
+                export,
+            )
         with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "ERROR"):
             await coordinator.async_refresh()
 
@@ -163,7 +186,60 @@ class ConfigEntryTest(HomeAssistantTestCase):
             await diagnostics.async_get_config_entry_diagnostics(self.hass, self.entry),
             {**export, "last_update_success": False},
         )
-        self.assertEqual(self.api.async_get_dashboard.await_count, 2)
+        self.assertEqual(self.api.async_get_dashboard.await_count, 4)
+
+    async def test_thermostat_availability_during_outage(self) -> None:
+        """Keep two cached readings, go unavailable, then publish a fresh temperature."""
+        coordinator = self.hass.data[DOMAIN][self.entry.entry_id]["coordinator"]
+        entity_id = self.registry.async_get_entity_id(
+            "climate", DOMAIN, f"{DOMAIN}_test-climate-zone"
+        )
+        self.api.async_get_dashboard.side_effect = TimeoutError(CLOUD_ERROR_MARKER)
+        for _ in range(2):
+            await coordinator.async_refresh()
+            state = self.hass.states.get(entity_id)
+            self.assertEqual(state.state, "auto")
+            self.assertEqual(state.attributes[ATTR_CURRENT_TEMPERATURE], 19.5)
+
+        with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "ERROR") as logs:
+            await coordinator.async_refresh()
+        self.assertNotIn(CLOUD_ERROR_MARKER, "\n".join(logs.output))
+        self.assertEqual(self.hass.states.get(entity_id).state, STATE_UNAVAILABLE)
+
+        dashboard = load_fixture("dashboard.json")
+        dashboard["appliances"][0]["climateZones"][0]["roomTemperature"] = 21.0
+        self.api.async_get_dashboard.side_effect = None
+        self.api.async_get_dashboard.return_value = dashboard
+        await coordinator.async_refresh()
+        state = self.hass.states.get(entity_id)
+        self.assertEqual(state.state, "auto")
+        self.assertEqual(state.attributes[ATTR_CURRENT_TEMPERATURE], 21.0)
+
+    async def test_dashboard_temporarily_omits_registered_entities(self) -> None:
+        """Keep loaded entities readable while a zone or its appliance is missing."""
+        coordinator = self.hass.data[DOMAIN][self.entry.entry_id]["coordinator"]
+        entity_id = self.registry.async_get_entity_id(
+            "climate", DOMAIN, f"{DOMAIN}_test-climate-zone"
+        )
+        device = coordinator.get_device_info("test-climate-zone")
+        dashboard = load_fixture("dashboard.json")
+        dashboard["appliances"][0]["climateZones"] = []
+        self.api.async_get_dashboard.return_value = dashboard
+        await coordinator.async_refresh()
+        self.assertIs(coordinator.get_device_info("test-climate-zone"), device)
+        self.assertEqual(self.hass.states.get(entity_id).attributes[ATTR_CURRENT_TEMPERATURE], 19.5)
+
+        dashboard["appliances"] = []
+        await coordinator.async_refresh()
+        self.assertEqual(coordinator.get_by_id("test-appliance")["waterPressure"], 1.6)
+        self.assertEqual(self.hass.states.get(entity_id).state, "auto")
+
+        restored = load_fixture("dashboard.json")
+        restored["appliances"][0]["climateZones"][0]["roomTemperature"] = 21.0
+        self.api.async_get_dashboard.return_value = restored
+        await coordinator.async_refresh()
+        self.assertEqual(self.hass.states.get(entity_id).attributes[ATTR_CURRENT_TEMPERATURE], 21.0)
+        self.api.async_get_consumption_data_for_today.assert_awaited_once()
 
     async def test_config_entry_reload_and_unload(self) -> None:
         """Reload with a fresh API client, then leave restored states on unload."""

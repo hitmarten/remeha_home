@@ -10,7 +10,7 @@ import secrets
 import urllib.parse
 
 import asyncio
-from aiohttp import ClientError, ClientResponseError, ClientSession, RequestInfo
+from aiohttp import ClientConnectionError, ClientError, ClientResponseError, ClientSession, RequestInfo
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
@@ -42,6 +42,8 @@ def _safe_request_errors(origin: str):
         raise ClientResponseError(request, (), status=err.status) from None
     except TimeoutError:
         raise TimeoutError("Cloud request timed out") from None
+    except ClientConnectionError:
+        raise ClientConnectionError("Cloud connection failed") from None
     except ClientError:
         raise ClientError("Cloud request failed") from None
 
@@ -78,14 +80,17 @@ class RemehaHomeAPI:
             response.raise_for_status()
             return response
 
+    async def _async_get_json(self, path: str) -> dict:
+        """Bound each read, including OAuth refresh and the response body."""
+        async with asyncio.timeout(30):
+            response = await self._async_api_request("GET", path)
+            return await response.json()
+
     async def async_get_dashboard(self) -> dict:
         """Return the Remeha Home dashboard JSON."""
         # Add a timestamp to the request to prevent caching
         timestamp = int(datetime.datetime.now().timestamp())
-        response = await self._async_api_request(
-            "GET", f"/homes/dashboard?t={timestamp}"
-        )
-        return await response.json()
+        return await self._async_get_json(f"/homes/dashboard?t={timestamp}")
 
     async def async_set_manual(self, climate_zone_id: str, setpoint: float):
         """Set a climate zone to manual mode with a specific temperature setpoint."""
@@ -148,14 +153,10 @@ class RemehaHomeAPI:
         self, appliance_id: str
     ) -> dict:
         """Get technical information for an appliance."""
-        response = await self._async_api_request(
-            "GET",
-            f"/appliances/{appliance_id}/technicaldetails",
-        )
-        return await response.json()
+        return await self._async_get_json(f"/appliances/{appliance_id}/technicaldetails")
 
     async def async_get_consumption_data_for_today(self, appliance_id: str) -> dict:
-        """Get technical information for an appliance."""
+        """Get today's energy consumption for an appliance."""
         today = datetime.datetime.now().replace(
             hour=0, minute=0, second=0, microsecond=0
         )
@@ -164,11 +165,10 @@ class RemehaHomeAPI:
         today_string = today.strftime("%Y-%m-%d %H:%M:%S.%fZ")
         end_of_today_string = end_of_today.strftime("%Y-%m-%d %H:%M:%S.%fZ")
 
-        response = await self._async_api_request(
-            "GET",
-            f"/appliances/{appliance_id}/energyconsumption/daily?startDate={today_string}&endDate={end_of_today_string}",
+        return await self._async_get_json(
+            f"/appliances/{appliance_id}/energyconsumption/daily"
+            f"?startDate={today_string}&endDate={end_of_today_string}"
         )
-        return await response.json()
 
 
 class RemehaHomeAuthFailed(Exception):
