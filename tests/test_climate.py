@@ -3,8 +3,9 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import create_autospec, patch
+from unittest.mock import call, create_autospec, patch
 
+from aiohttp import ClientConnectionError
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE, STATE_UNAVAILABLE
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry
@@ -14,7 +15,13 @@ from custom_components.remeha_home_hitmarten.api import RemehaHomeAPI
 from custom_components.remeha_home_hitmarten.climate import RemehaHomeClimateEntity
 from custom_components.remeha_home_hitmarten.const import DOMAIN
 from custom_components.remeha_home_hitmarten.coordinator import RemehaHomeUpdateCoordinator
-from remeha_fixtures import HomeAssistantTestCase, load_fixture, make_config_entry
+from remeha_fixtures import (
+    CLOUD_ERROR_MARKER,
+    HomeAssistantTestCase,
+    cloud_response_error,
+    load_fixture,
+    make_config_entry,
+)
 
 
 class ClimateControlTest(HomeAssistantTestCase):
@@ -333,6 +340,152 @@ class ClimateControlTest(HomeAssistantTestCase):
                 self.coordinator.async_update_listeners()
                 state = self.hass.states.get(self.entity_id)
                 self.assertEqual(state.attributes["override_end_time"], expected)
+
+
+class ClimateCoolingTest(HomeAssistantTestCase):
+    """Offer Heat/Cool only on zones with confirmed cooling support."""
+
+    async def load_zones(self, **zones: dict) -> None:
+        """Start one appliance with a zone for each set of dashboard overrides."""
+        appliance = self.api.async_get_dashboard.return_value["appliances"][0]
+        template = appliance["climateZones"][0]
+        self.zones = {
+            zone_id: {**template, "climateZoneId": zone_id, "name": zone_id, **overrides}
+            for zone_id, overrides in zones.items()
+        }
+        appliance["climateZones"] = list(self.zones.values())
+        self.clock = self.enterContext(
+            patch(f"{RemehaHomeUpdateCoordinator.__module__}.monotonic", return_value=0)
+        )
+        entry = make_config_entry("Test Home", minor_version=2)
+        await self.hass.config_entries.async_add(entry)
+        await self.hass.async_block_till_done()
+        self.coordinator = self.hass.data[DOMAIN][entry.entry_id]["coordinator"]
+
+    def entity_id(self, zone_id: str) -> str:
+        """Look up the climate entity of a zone."""
+        return entity_registry.async_get(self.hass).async_get_entity_id(
+            "climate", DOMAIN, f"{DOMAIN}_{zone_id}"
+        )
+
+    def assert_cooling(self, zone_id: str, can_cool: bool) -> None:
+        """Check how a zone in manual mode presents itself."""
+        state = self.hass.states.get(self.entity_id(zone_id))
+        self.assertEqual(state.state, "heat_cool" if can_cool else "heat")
+        self.assertEqual(
+            state.attributes["hvac_modes"],
+            ["off", "heat", "auto"] + ["heat_cool"] * can_cool,
+        )
+        self.assertEqual(state.attributes["preset_mode"], "manual")
+
+    async def test_mixed_zones_on_one_appliance(self) -> None:
+        """Judge each zone by its own capability and activities."""
+        self.api.async_get_dashboard.return_value["appliances"][0]["capabilityCooling"] = True
+
+        async def read_activities(zone_id):
+            kinds = ["Cooling", "Heating"] if zone_id == "by-activity" else ["Heating"]
+            return [{"type": kind} for kind in kinds]
+
+        self.api.async_get_activities.side_effect = read_activities
+        await self.load_zones(
+            **{
+                "by-capability": {"zoneMode": "Manual", "capabilityCooling": True},
+                "by-activity": {"zoneMode": "Manual", "capabilityCooling": False},
+                "heat-only": {"zoneMode": "Manual", "capabilityCooling": False},
+                "unreported": {"zoneMode": "Manual"},
+            }
+        )
+        self.assert_cooling("by-capability", True)
+        self.assert_cooling("by-activity", True)
+        self.assert_cooling("heat-only", False)
+        self.assert_cooling("unreported", False)
+        self.assertNotIn(call("by-capability"), self.api.async_get_activities.mock_calls)
+
+    async def test_missing_capability_keeps_confirmed_value(self) -> None:
+        """Change the modes only when the zone reports its capability again."""
+        await self.load_zones(zone={"zoneMode": "Manual", "capabilityCooling": True})
+        self.zones["zone"]["capabilityCooling"] = None
+        await self.coordinator.async_refresh()
+        self.assert_cooling("zone", True)
+        del self.zones["zone"]["capabilityCooling"]
+        await self.coordinator.async_refresh()
+        self.assert_cooling("zone", True)
+        self.zones["zone"]["capabilityCooling"] = False
+        await self.coordinator.async_refresh()
+        self.assert_cooling("zone", False)
+
+    async def test_incomplete_activities_keep_confirmed_value(self) -> None:
+        """Ride out failed and partial activity reads until a complete answer."""
+        read = self.api.async_get_activities
+        read.return_value = [{"type": "Cooling"}, {"type": "Heating"}]
+        await self.load_zones(zone={"zoneMode": "Manual", "capabilityCooling": False})
+        self.assert_cooling("zone", True)
+
+        self.clock.return_value += 899
+        await self.coordinator.async_refresh()
+        read.assert_awaited_once_with("zone")
+
+        for result in (
+            cloud_response_error(503),
+            ClientConnectionError(CLOUD_ERROR_MARKER),
+            TimeoutError(),
+            ValueError(CLOUD_ERROR_MARKER),
+            None,
+            [],
+            [{}],
+            {"message": CLOUD_ERROR_MARKER},
+        ):
+            with self.subTest(result=result):
+                read.reset_mock()
+                read.side_effect = [result]
+                self.clock.return_value += 900
+                with self.assertLogs(f"custom_components.{DOMAIN}", "DEBUG") as logs:
+                    await self.coordinator.async_refresh()
+                read.assert_awaited_once_with("zone")
+                self.assertNotIn(CLOUD_ERROR_MARKER, "\n".join(logs.output))
+                self.assert_cooling("zone", True)
+
+        read.side_effect = None
+        read.return_value = [{"type": "Heating"}]
+        self.clock.return_value += 900
+        await self.coordinator.async_refresh()
+        self.assert_cooling("zone", False)
+
+    async def test_cooling_action(self) -> None:
+        """Report active cooling in Auto and Heat/Cool, and Off during frost protection."""
+        await self.load_zones(zone={"capabilityCooling": True})
+        for mode, demand, action in (
+            ("Scheduling", "ProducingCold", "cooling"),
+            ("Manual", "RequestingCold", "cooling"),
+            ("Manual", "ProducingHeat", "heating"),
+            ("FrostProtection", "ProducingCold", "off"),
+        ):
+            with self.subTest(mode=mode, demand=demand):
+                self.zones["zone"].update(zoneMode=mode, activeComfortDemand=demand)
+                await self.coordinator.async_refresh()
+                state = self.hass.states.get(self.entity_id("zone"))
+                self.assertEqual(state.attributes["hvac_action"], action)
+
+    async def test_manual_mode_and_temperature(self) -> None:
+        """Keep automations that send heat working on a zone that can cool."""
+        await self.load_zones(zone={"capabilityCooling": True})
+        target = {ATTR_ENTITY_ID: self.entity_id("zone")}
+        for mode in ("heat", "heat_cool"):
+            with self.subTest(mode=mode):
+                self.api.async_set_manual.reset_mock()
+                self.zones["zone"]["zoneMode"] = "Scheduling"
+                await self.coordinator.async_refresh()
+                await self.hass.services.async_call(
+                    "climate", "set_hvac_mode", {**target, "hvac_mode": mode}, blocking=True
+                )
+                self.api.async_set_manual.assert_awaited_once_with("zone", 20.0)
+                self.assert_cooling("zone", True)
+
+        await self.hass.services.async_call(
+            "climate", "set_temperature", {**target, ATTR_TEMPERATURE: 24.0}, blocking=True
+        )
+        self.api.async_set_manual.assert_awaited_with("zone", 24.0)
+        self.api.async_set_temporary_override.assert_not_called()
 
 
 class ClimateTemperatureTest(IsolatedAsyncioTestCase):

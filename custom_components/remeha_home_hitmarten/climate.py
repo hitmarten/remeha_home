@@ -41,12 +41,15 @@ REMEHA_MODE_TO_HVAC_MODE = {
 HVAC_MODE_TO_REMEHA_MODE = {
     HVACMode.AUTO: "Scheduling",
     HVACMode.HEAT: "Manual",
+    HVACMode.HEAT_COOL: "Manual",
     HVACMode.OFF: "FrostProtection",
 }
 
 REMEHA_STATUS_TO_HVAC_ACTION = {
     "ProducingHeat": HVACAction.HEATING,
     "RequestingHeat": HVACAction.HEATING,
+    "ProducingCold": HVACAction.COOLING,
+    "RequestingCold": HVACAction.COOLING,
     "Idle": HVACAction.IDLE,
 }
 
@@ -166,13 +169,21 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
     @property
     def hvac_mode(self) -> HVACMode | str | None:
         """Return hvac target hvac state."""
-        mode = self._data["zoneMode"]
-        return REMEHA_MODE_TO_HVAC_MODE.get(mode)
+        mode = REMEHA_MODE_TO_HVAC_MODE.get(self._data["zoneMode"])
+        # Remeha uses the same manual mode for heating and cooling.
+        if mode == HVACMode.HEAT and self._data.get("canCool"):
+            return HVACMode.HEAT_COOL
+        return mode
 
     @property
     def hvac_modes(self) -> list[HVACMode] | list[str]:
         """Return the list of available operation modes."""
-        return [HVACMode.OFF, HVACMode.HEAT, HVACMode.AUTO]
+        modes = [HVACMode.OFF, HVACMode.HEAT, HVACMode.AUTO]
+        if self._data.get("canCool"):
+            # Home Assistant rejects unlisted modes. Keep Heat so existing
+            # automations can still select the manual mode.
+            modes.append(HVACMode.HEAT_COOL)
+        return modes
 
     @property
     def hvac_action(self) -> HVACAction | str | None:
@@ -188,7 +199,7 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         """Return the preset mode."""
         if self.hvac_mode == HVACMode.OFF:
             return "anti_frost"
-        if self.hvac_mode == HVACMode.HEAT:
+        if self.hvac_mode in (HVACMode.HEAT, HVACMode.HEAT_COOL):
             return "manual"
         return PRESET_INDEX_TO_PRESET_MODE[
             self._data["activeHeatingClimateTimeProgramNumber"]
@@ -250,7 +261,7 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
                 await self.api.async_set_temporary_override(
                     self.climate_zone_id, temperature
                 )
-            elif self.hvac_mode == HVACMode.HEAT:
+            elif self.hvac_mode in (HVACMode.HEAT, HVACMode.HEAT_COOL):
                 await self.api.async_set_manual(self.climate_zone_id, temperature)
             elif self.hvac_mode == HVACMode.OFF:
                 return
@@ -266,7 +277,7 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         """Apply a mode while holding the zone's mode lock."""
         _LOGGER.debug("Setting operation mode to %s", hvac_mode)
 
-        if hvac_mode not in HVAC_MODE_TO_REMEHA_MODE:
+        if hvac_mode not in self.hvac_modes:
             raise NotImplementedError()
 
         # A poll may replace this zone while the write is in flight.
@@ -280,7 +291,7 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
                 await self.api.async_set_schedule(
                     self.climate_zone_id, zone["activeHeatingClimateTimeProgramNumber"]
                 )
-            elif hvac_mode == HVACMode.HEAT:
+            elif hvac_mode in (HVACMode.HEAT, HVACMode.HEAT_COOL):
                 await self.api.async_set_manual(self.climate_zone_id, zone["setPoint"])
             elif hvac_mode == HVACMode.OFF:
                 await self.api.async_set_off(self.climate_zone_id)

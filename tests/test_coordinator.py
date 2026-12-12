@@ -456,12 +456,13 @@ class CoordinatorRefreshTest(IsolatedAsyncioTestCase):
         )
 
     async def test_unauthorized_secondary_reads_bypass_cached_dashboard(self) -> None:
-        """Technical and consumption reads can also trigger reauthentication."""
+        """Technical, consumption and activity reads can also trigger reauthentication."""
         await self.coordinator.async_refresh()
         for read in (
             self.api.async_get_daily_consumption,
             self.api.async_get_appliance_technical_information,
             self.api.async_get_heating_time_program,
+            self.api.async_get_activities,
         ):
             with self.subTest(read=read):
                 previous = self.coordinator.data

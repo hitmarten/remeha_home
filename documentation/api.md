@@ -135,8 +135,12 @@ Response:
 `nextSwitchTime` is the appliance's local time, even though it ends in `Z`. `temporaryOverride.endTime` and `boostModeEndTime` are UTC. A date in year 1 means the time is not set.
 Some appliances have no pressure sensor. They report `waterPressure: null` with `waterPressureOK: false`, which does not indicate a problem.
 
+While a climate zone heats or cools, `activeComfortDemand` is `RequestingHeat`, `ProducingHeat`, `RequestingCold` or `ProducingCold`.
+
+A zone that can cool may still report `capabilityCooling: false`. Check for `Cooling` entries in [its activities](#get-climate-zonesclimate_zone_idactivities) as well.
+
 ## POST `/climate-zones/{climate_zone_id}/modes/manual`
-Set the climate zone to manual mode.
+Set the climate zone to manual mode, which is used for both heating and cooling.
 
 Request:
 ```json
