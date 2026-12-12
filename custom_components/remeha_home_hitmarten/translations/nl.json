@@ -33,6 +33,15 @@
                     }
                 }
             }
+        },
+        "water_heater": {
+            "hot_water": {
+                "state": {
+                    "schedule": "Klokprogramma",
+                    "comfort": "Comfort",
+                    "eco": "Eco"
+                }
+            }
         }
     }
 }

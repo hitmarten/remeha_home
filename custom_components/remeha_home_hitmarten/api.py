@@ -149,6 +149,22 @@ class RemehaHomeAPI:
             json={"fireplaceModeActive": enabled},
         )
 
+    async def async_set_hot_water_mode(self, hot_water_zone_id: str, mode: str):
+        """Set a hot water zone to the mode with this endpoint name."""
+        await self._async_api_request(
+            "POST", f"/hot-water-zones/{hot_water_zone_id}/modes/{mode}"
+        )
+
+    async def async_set_hot_water_setpoint(
+        self, hot_water_zone_id: str, activity: str, setpoint: float
+    ):
+        """Set the temperature of the comfort or reduced (Eco) activity."""
+        await self._async_api_request(
+            "POST",
+            f"/hot-water-zones/{hot_water_zone_id}/{activity}-setpoint",
+            json={f"{activity}Setpoint": setpoint},
+        )
+
     async def async_get_appliance_technical_information(
         self, appliance_id: str
     ) -> dict:

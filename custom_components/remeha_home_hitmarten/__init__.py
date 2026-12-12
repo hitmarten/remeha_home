@@ -20,6 +20,7 @@ PLATFORMS: list[Platform] = [
     Platform.CLIMATE,
     Platform.SENSOR,
     Platform.SWITCH,
+    Platform.WATER_HEATER,
 ]
 
 _EMAIL_TITLE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")

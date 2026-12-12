@@ -21,8 +21,9 @@ You can simply log in using the credentials that you would use in the respective
     - The time at which the next schedule setpoint gets activated
     - The current schedule setpoint
     - Switch to control fireplace mode
-- Each hot water zone exposes the following sensors:
-    - The water temperature
+- Each hot water zone exposes:
+    - The water temperature, if the appliance measures it
+    - A [water heater](https://www.home-assistant.io/integrations/water_heater/) with Schedule, Comfort and Eco modes, if the zone reports its controls. The target temperature belongs to the active setpoint, Comfort or Eco, and changing it keeps the current mode. A combi has no Eco setpoint and always uses its Comfort temperature.
 - Each appliance (CV-ketel) exposes the following sensors:
     - The water pressure
     - Daily energy consumed and delivered, including electricity and natural gas where reported (disabled by default)

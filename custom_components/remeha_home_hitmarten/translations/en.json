@@ -37,6 +37,15 @@
                     }
                 }
             }
+        },
+        "water_heater": {
+            "hot_water": {
+                "state": {
+                    "schedule": "Schedule",
+                    "comfort": "Comfort",
+                    "eco": "Eco"
+                }
+            }
         }
     }
 }
