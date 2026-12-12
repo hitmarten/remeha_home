@@ -1,8 +1,10 @@
 """Platform for Remeha Home climate integration."""
 
 from __future__ import annotations
-from typing import Any
+
+import asyncio
 import logging
+from typing import Any
 
 from homeassistant.components.climate import (
     ClimateEntity,
@@ -100,6 +102,8 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         self.api = api
         self.coordinator = coordinator
         self.climate_zone_id = climate_zone_id
+        # A second write must not snapshot an unconfirmed mode or program.
+        self._mode_lock = asyncio.Lock()
 
         self._attr_unique_id = "_".join([DOMAIN, self.climate_zone_id])
 
@@ -194,6 +198,11 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set new operation mode."""
+        async with self._mode_lock:
+            await self._async_set_hvac_mode(hvac_mode)
+
+    async def _async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        """Apply a mode while holding the zone's mode lock."""
         _LOGGER.debug("Setting operation mode to %s", hvac_mode)
 
         if hvac_mode not in HVAC_MODE_TO_REMEHA_MODE:
@@ -223,8 +232,9 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
 
     async def async_turn_on(self) -> None:
         """Resume the active clock program only when leaving frost protection."""
-        if self.hvac_mode == HVACMode.OFF:
-            await self.async_set_hvac_mode(HVACMode.AUTO)
+        async with self._mode_lock:
+            if self.hvac_mode == HVACMode.OFF:
+                await self._async_set_hvac_mode(HVACMode.AUTO)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set new preset mode."""
@@ -233,19 +243,23 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
             return
 
         _LOGGER.debug("Setting preset mode to %s", preset_mode)
-        target_preset = PRESET_MODE_TO_PRESET_INDEX[preset_mode]
+        async with self._mode_lock:
+            await self._async_set_program(PRESET_MODE_TO_PRESET_INDEX[preset_mode])
+
+    async def _async_set_program(self, target_program: int) -> None:
+        """Activate a clock program while holding the zone's mode lock."""
         zone = self._data
         previous_mode = zone["zoneMode"]
         previous_program = zone["activeHeatingClimateTimeProgramNumber"]
         needs_schedule = self.hvac_mode != HVACMode.AUTO
 
         zone["zoneMode"] = HVAC_MODE_TO_REMEHA_MODE[HVACMode.AUTO]
-        zone["activeHeatingClimateTimeProgramNumber"] = target_preset
+        zone["activeHeatingClimateTimeProgramNumber"] = target_program
         self.async_write_ha_state()
 
         try:
             await self.api.async_activate_heating_time_program(
-                self.climate_zone_id, target_preset
+                self.climate_zone_id, target_program
             )
         except Exception:
             zone["zoneMode"] = previous_mode
@@ -255,7 +269,7 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
 
         if needs_schedule:
             try:
-                await self.api.async_set_schedule(self.climate_zone_id, target_preset)
+                await self.api.async_set_schedule(self.climate_zone_id, target_program)
             except Exception:
                 # Activation succeeded. Undo only the rejected mode before a
                 # refresh can reuse the cached zone during a cloud outage.

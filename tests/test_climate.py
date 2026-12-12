@@ -1,9 +1,10 @@
 """Verify climate controls and their visible Home Assistant state."""
 
+import asyncio
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import create_autospec, patch
 
-from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE
+from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE, STATE_UNAVAILABLE
 from homeassistant.helpers import entity_registry
 
 from custom_components.remeha_home_hitmarten.api import RemehaHomeAPI
@@ -58,6 +59,48 @@ class ClimateControlTest(HomeAssistantTestCase):
         zone = self.coordinator.get_by_id("test-climate-zone")
         self.assertEqual(zone["zoneMode"], "TemporaryOverride")
 
+    async def test_overlapping_rejections_restore_manual_mode(self) -> None:
+        """A second write must not roll back to the first write's rejected mode."""
+        await self.load_zone("Manual")
+        off_error = ConnectionError()
+        auto_error = TimeoutError()
+
+        async def reject_off(zone_id):
+            await asyncio.sleep(0)
+            raise off_error
+
+        async def reject_auto(zone_id, program):
+            await asyncio.sleep(0)
+            raise auto_error
+
+        self.api.async_set_off.side_effect = reject_off
+        self.api.async_set_schedule.side_effect = reject_auto
+        errors = await asyncio.gather(
+            self.call_climate("set_hvac_mode", hvac_mode="off"),
+            self.call_climate("set_hvac_mode", hvac_mode="auto"),
+            return_exceptions=True,
+        )
+        self.assertEqual(errors, [off_error, auto_error])
+        self.assert_zone("heat", "manual", 2)
+
+    async def test_turn_on_waits_for_program_rollback(self) -> None:
+        """Check frost protection and the active program after a pending write fails."""
+        await self.load_zone("FrostProtection")
+        error = ConnectionError()
+
+        async def reject_program(zone_id, program):
+            await asyncio.sleep(0)
+            raise error
+
+        self.api.async_activate_heating_time_program.side_effect = reject_program
+        results = await asyncio.gather(
+            self.call_climate("set_preset_mode", preset_mode="clock_program_3"),
+            self.call_climate("turn_on"),
+            return_exceptions=True,
+        )
+        self.assertEqual(results, [error, None])
+        self.api.async_set_schedule.assert_awaited_once_with("test-climate-zone", 2)
+
     async def test_program_change_while_scheduled(self) -> None:
         """Changing programs in Auto only needs the activation request."""
         await self.load_zone("Scheduling")
@@ -109,6 +152,28 @@ class ClimateControlTest(HomeAssistantTestCase):
         self.assertIs(raised.exception, error)
         self.api.async_get_dashboard.assert_awaited_once_with()
         self.assert_zone("off", "anti_frost", 3)
+
+        self.api.async_get_dashboard.side_effect = None
+        await self.coordinator.async_refresh()
+        self.assert_zone("auto", "clock_program_1", 1)
+
+    async def test_partial_write_with_failed_dashboard(self) -> None:
+        """Preserve the write error and recover on the next valid dashboard."""
+        await self.load_zone("Manual")
+        error = ConnectionError()
+        self.api.async_set_schedule.side_effect = error
+        self.api.async_get_dashboard.side_effect = ValueError()
+        with (
+            self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "ERROR"),
+            self.assertRaises(ConnectionError) as raised,
+        ):
+            await self.call_climate("set_preset_mode", preset_mode="clock_program_3")
+        self.assertIs(raised.exception, error)
+        self.api.async_get_dashboard.assert_awaited_once_with()
+        self.assertEqual(self.hass.states.get(self.entity_id).state, STATE_UNAVAILABLE)
+        zone = self.coordinator.get_by_id("test-climate-zone")
+        self.assertEqual(zone["zoneMode"], "Manual")
+        self.assertEqual(zone["activeHeatingClimateTimeProgramNumber"], 3)
 
         self.api.async_get_dashboard.side_effect = None
         await self.coordinator.async_refresh()
