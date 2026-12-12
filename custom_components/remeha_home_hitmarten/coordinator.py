@@ -1,6 +1,7 @@
 """Coordinator for fetching the Remeha Home data."""
 
-from datetime import date, timedelta
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from json import JSONDecodeError
 import logging
 from time import monotonic
@@ -17,83 +18,61 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.util import dt as dt_util
 
 from .api import RemehaHomeAPI
 from .const import DOMAIN
+from .energy import EnergyReading, parse_energy
 
 _LOGGER = logging.getLogger(__name__)
 
 CONSUMPTION_INTERVAL_SECONDS = 15 * 60
+ROLLOVER_HOUR = 6
 FAILURE_LIMIT = 3
 
-PRODUCER_STATS = [
-    "energyConsumptionCH",
-    "energyConsumptionDHW",
-    "energyConsumptionCooling",
-    "energyConsumptionTotal",
-    "energyProductionCH",
-    "energyProductionDHW",
-    "energyProductionCooling",
-    "energyProductionTotal",
-]
 
-APPLIANCE_CONSUMPTION_DEFAULT_DATA = {
-    "heatingEnergyConsumed": 0.0,
-    "hotWaterEnergyConsumed": 0.0,
-    "coolingEnergyConsumed": 0.0,
-    "heatingEnergyDelivered": 0.0,
-    "hotWaterEnergyDelivered": 0.0,
-    "coolingEnergyDelivered": 0.0,
-    "energyConsumptionCHElectric": 0.0,
-    "energyConsumptionDHWElectric": 0.0,
-    "energyConsumptionCoolingElectric": 0.0,
-    "energyConsumptionTotalElectric": 0.0,
-    "energyProductionCHElectric": 0.0,
-    "energyProductionDHWElectric": 0.0,
-    "energyProductionCoolingElectric": 0.0,
-    "energyProductionTotalElectric": 0.0,
-    "energyConsumptionCHNaturalGas": 0.0,
-    "energyConsumptionDHWNaturalGas": 0.0,
-    "energyConsumptionCoolingNaturalGas": 0.0,
-    "energyConsumptionTotalNaturalGas": 0.0,
-    "energyProductionCHNaturalGas": 0.0,
-    "energyProductionDHWNaturalGas": 0.0,
-    "energyProductionCoolingNaturalGas": 0.0,
-    "energyProductionTotalNaturalGas": 0.0,
-    "seasonalEfficiencyElectric": 0.0,
-}
+@dataclass(frozen=True)
+class _EnergyState:
+    """Track the visible day and buffer new readings while yesterday finishes."""
 
+    day: date
+    reading: EnergyReading
+    last_attempt: float
+    pending: EnergyReading = field(default_factory=EnergyReading)
+    observed_counters: dict[str, float] = field(default_factory=dict)
+    unchanged_since: float = 0.0
 
-def _process_consumption_data(response: dict) -> dict:
-    """Return only reported metrics so omitted fields do not look like zeros."""
-    records = response["data"]
-    if not isinstance(records, list):
-        raise TypeError("Expected consumption records")
-    _LOGGER.debug("Consumption record count is %s", len(records))
-    if not records:
-        return {}
+    def observe(
+        self, sample: EnergyReading, attempt_time: float, pending: EnergyReading | None = None
+    ) -> "_EnergyState":
+        """Time complete cloud observations independently of the published totals."""
+        reading = self.reading.merge(sample)
+        complete = (
+            sample.counters.keys() == reading.counters.keys()
+            and sample.contributors == reading.contributors
+        )
+        # A partial report cannot confirm stability. A downward correction can
+        # settle even though the published counter must never go backwards.
+        observed = sample.counters if complete else {}
+        unchanged = (
+            observed == self.observed_counters
+            and sample.contributors == self.reading.contributors
+        )
+        return _EnergyState(
+            day=self.day,
+            reading=reading,
+            last_attempt=attempt_time,
+            pending=pending if pending is not None else self.pending,
+            observed_counters=observed,
+            unchanged_since=self.unchanged_since if unchanged else monotonic(),
+        )
 
-    record = records[0]
-    totals = record.copy()
-    if "producerPerformanceStatistics" not in record:
-        # Some appliances only report aggregate energy readings.
-        if not record.keys() & APPLIANCE_CONSUMPTION_DEFAULT_DATA.keys():
-            raise ValueError("Missing consumption readings")
-        return totals
-
-    producers = record["producerPerformanceStatistics"]["producers"]
-    if not isinstance(producers, list):
-        raise TypeError("Expected producers")
-    for producer in producers:
-        energy_type = producer["energyType"]
-        for stat in PRODUCER_STATS:
-            value = producer.get(stat)
-            if isinstance(value, int | float):
-                key = f"{stat}{energy_type}"
-                totals[key] = totals.get(key, 0.0) + value
-        if "seasonalEfficiency" in producer:
-            totals[f"seasonalEfficiency{energy_type}"] = producer["seasonalEfficiency"]
-    return totals
+    def rollover(self, today: date) -> tuple["_EnergyState", dict]:
+        """Expose a reset for one refresh only if yesterday had known counters."""
+        state = _EnergyState(today, self.pending, self.last_attempt)
+        if self.reading.counters:
+            return state, self.reading.sensor_values(reset=True)
+        return state, self.pending.sensor_values()
 
 
 class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
@@ -111,8 +90,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self.items = {}
         self.device_info = {}
         self.technical_info = {}
-        self._last_consumption_attempt = {}
-        self._consumption_days = {}
+        self._energy: dict[str, _EnergyState] = {}
         self._consecutive_failures = 0
 
     async def _async_update_data(self):
@@ -151,11 +129,15 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         _LOGGER.debug("%s, using cached dashboard (failure %s)", reason, self._consecutive_failures)
         return self.data
 
-    async def _async_read_consumption(self, appliance_id: str) -> dict | None:
+    async def _async_read_consumption(self, appliance_id: str, day: date) -> EnergyReading:
         """Isolate optional energy failures, allowing authentication errors through."""
         try:
-            response = await self.api.async_get_consumption_data_for_today(appliance_id)
-            return _process_consumption_data(response)
+            response = await self.api.async_get_daily_consumption(appliance_id, day)
+            records = response["data"]
+            if not isinstance(records, list):
+                raise TypeError("Expected consumption records")
+            _LOGGER.debug("Consumption record count is %s", len(records))
+            return parse_energy(records, day)
         except ConfigEntryAuthFailed:
             raise
         except (ContentTypeError, JSONDecodeError, UnicodeDecodeError):
@@ -171,7 +153,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         except Exception:
             # Never log raw response contents or let malformed energy data disable climate.
             _LOGGER.warning("Unexpected consumption response")
-        return None
+        return EnergyReading()
 
     async def _async_poll_and_prepare_data(self):
         """Prepare all required data before polling energy and publishing the snapshot."""
@@ -250,30 +232,54 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         return {**dashboard, "appliances": appliances}
 
     async def _async_update_consumption(self, appliances: list[dict]) -> None:
-        """Refresh due readings and preserve omitted fields within the same day."""
-        attempts = self._last_consumption_attempt.copy()
-        days = self._consumption_days.copy()
+        """Commit all appliances together in case a later request needs reauthentication."""
+        states = self._energy.copy()
+        local_now = dt_util.now()
         for appliance in appliances:
             appliance_id = appliance["applianceId"]
-            last_attempt = attempts.get(appliance_id)
-            reading = self.items.get(appliance_id, {}).get(
-                "consumptionData", APPLIANCE_CONSUMPTION_DEFAULT_DATA
+            state, values = await self._async_poll_energy(
+                appliance_id, states.get(appliance_id), local_now
             )
-            now = monotonic()
-            if last_attempt is None or now - last_attempt >= CONSUMPTION_INTERVAL_SECONDS:
-                attempts[appliance_id] = now
-                # Match the local calendar day used by the daily energy request.
-                today = date.today()
-                fresh = await self._async_read_consumption(appliance_id)
-                if fresh is not None:
-                    if days.get(appliance_id) != today:
-                        reading = APPLIANCE_CONSUMPTION_DEFAULT_DATA
-                    reading = {**reading, **fresh}
-                    days[appliance_id] = today
-            appliance["consumptionData"] = reading.copy()
+            appliance["consumptionData"] = values
+            states[appliance_id] = state
+        self._energy = states
 
-        self._last_consumption_attempt = attempts
-        self._consumption_days = days
+    async def _async_poll_energy(
+        self, appliance_id: str, previous: _EnergyState | None, local_now: datetime
+    ) -> tuple[_EnergyState, dict]:
+        """Publish one reset between the last confirmed day and the next."""
+        today = local_now.date()
+        attempt_time = monotonic()
+        yesterday = today - timedelta(days=1)
+        if previous and attempt_time - previous.last_attempt < CONSUMPTION_INTERVAL_SECONDS:
+            # The cutoff can fall between energy polls. Release any buffered
+            # readings without an extra cloud request.
+            if previous.day == yesterday and local_now.hour >= ROLLOVER_HOUR:
+                return previous.rollover(today)
+            return previous, previous.reading.sensor_values()
+
+        fresh = await self._async_read_consumption(appliance_id, today)
+        # On startup we cannot know whether yesterday has already been counted.
+        if previous is None:
+            previous = _EnergyState(today, EnergyReading(), attempt_time)
+        if previous.day == today:
+            state = previous.observe(fresh, attempt_time)
+            return state, state.reading.sensor_values()
+
+        current = previous.pending.merge(fresh) if previous.day == yesterday else fresh
+        if previous.day == yesterday and local_now.hour < ROLLOVER_HOUR:
+            yesterday_sample = await self._async_read_consumption(appliance_id, yesterday)
+            state = previous.observe(yesterday_sample, attempt_time, current)
+            stable = (
+                state.observed_counters
+                and monotonic() - state.unchanged_since >= CONSUMPTION_INTERVAL_SECONDS
+            )
+            if not (current.counters and stable):
+                return state, state.reading.sensor_values()
+        else:
+            state = _EnergyState(previous.day, previous.reading, attempt_time, current)
+
+        return state.rollover(today)
 
     def get_by_id(self, item_id: str):
         """Return item with the specified item id."""

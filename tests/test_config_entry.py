@@ -1,6 +1,7 @@
 """Load the integration in Home Assistant with a simulated appliance."""
 
 import json
+from unittest.mock import ANY
 
 from homeassistant.components.climate.const import ATTR_CURRENT_TEMPERATURE
 from homeassistant.config_entries import ConfigEntryState
@@ -137,6 +138,22 @@ class ConfigEntryTest(HomeAssistantTestCase):
         self.assertEqual(climate_zone.model, "Test Gateway")
         self.assertEqual(hot_water_zone.via_device_id, appliance.id)
 
+    async def test_seasonal_efficiency_is_unitless(self) -> None:
+        """Keep the original entity identity and report the cloud ratio unchanged."""
+        unique_id = f"{DOMAIN}_test-appliance_consumptionData.seasonalEfficiencyElectric"
+        entity_id = self.registry.async_get_entity_id("sensor", DOMAIN, unique_id)
+        self.assertIsNotNone(entity_id)
+        self.registry.async_update_entity(entity_id, disabled_by=None)
+        await self.hass.config_entries.async_reload(self.entry.entry_id)
+        await self.hass.async_block_till_done()
+
+        state = self.hass.states.get(entity_id)
+        self.assertEqual(state.state, "3.2")
+        self.assertEqual(state.attributes["state_class"], "measurement")
+        self.assertNotIn("unit_of_measurement", state.attributes)
+        self.assertNotIn("device_class", state.attributes)
+        self.assertEqual(self.registry.async_get(entity_id).unique_id, unique_id)
+
     async def test_diagnostics_exports_only_cached_aggregate_data(self) -> None:
         """Load diagnostics through Home Assistant and serialize its allowlisted fields."""
         integration = await async_get_integration(self.hass, DOMAIN)
@@ -169,7 +186,7 @@ class ConfigEntryTest(HomeAssistantTestCase):
             self.assertNotIn(marker, serialized)
         self.api.async_get_dashboard.assert_awaited_once_with()
         self.api.async_get_appliance_technical_information.assert_awaited_once_with("test-appliance")
-        self.api.async_get_consumption_data_for_today.assert_awaited_once_with("test-appliance")
+        self.api.async_get_daily_consumption.assert_awaited_once_with("test-appliance", ANY)
 
         self.api.async_get_dashboard.side_effect = cloud_response_error(503)
         coordinator = self.hass.data[DOMAIN][self.entry.entry_id]["coordinator"]
@@ -239,7 +256,7 @@ class ConfigEntryTest(HomeAssistantTestCase):
         self.api.async_get_dashboard.return_value = restored
         await coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(entity_id).attributes[ATTR_CURRENT_TEMPERATURE], 21.0)
-        self.api.async_get_consumption_data_for_today.assert_awaited_once()
+        self.api.async_get_daily_consumption.assert_awaited_once()
 
     async def test_config_entry_reload_and_unload(self) -> None:
         """Reload with a fresh API client, then leave restored states on unload."""
