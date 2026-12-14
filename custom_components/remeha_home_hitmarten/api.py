@@ -80,7 +80,7 @@ class RemehaHomeAPI:
             response.raise_for_status()
             return response
 
-    async def _async_get_json(self, path: str) -> dict:
+    async def _async_get_json(self, path: str) -> dict | list[dict]:
         """Bound each read, including OAuth refresh and the response body."""
         async with asyncio.timeout(30):
             response = await self._async_api_request("GET", path)
@@ -146,6 +146,26 @@ class RemehaHomeAPI:
         await self._async_api_request(
             "POST",
             f"/climate-zones/{climate_zone_id}/time-programs/heating/{time_program_id}/activate",
+        )
+
+    async def async_get_heating_time_program(
+        self, climate_zone_id: str, time_program_id: int
+    ) -> dict:
+        """Get the switching points of a heating program."""
+        return await self._async_get_json(
+            f"/climate-zones/{climate_zone_id}/time-programs/heating/{time_program_id}"
+        )
+
+    async def async_get_activities(self, climate_zone_id: str) -> list[dict]:
+        """Get the names and temperatures of a climate zone's activities."""
+        return await self._async_get_json(f"/climate-zones/{climate_zone_id}/activities")
+
+    async def async_get_hot_water_time_program(
+        self, hot_water_zone_id: str, time_program_id: int
+    ) -> dict:
+        """Get the switching points of a hot water program."""
+        return await self._async_get_json(
+            f"/hot-water-zones/{hot_water_zone_id}/time-programs/{time_program_id}"
         )
 
     async def async_set_fireplace_mode(self, climate_zone_id: str, enabled: bool):

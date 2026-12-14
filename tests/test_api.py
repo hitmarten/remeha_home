@@ -27,6 +27,34 @@ from custom_components.remeha_home_hitmarten.api import (
 from remeha_fixtures import CLOUD_ERROR_MARKER, cloud_response_error, load_fixture
 
 
+class ScheduleRequestTest(IsolatedAsyncioTestCase):
+    """Check the read-only clock program endpoints."""
+
+    async def test_paths(self) -> None:
+        """Request the program by zone and number."""
+        api = RemehaHomeAPI()
+        for read, args, path in (
+            (
+                api.async_get_heating_time_program,
+                ("test-climate-zone", 2),
+                "/climate-zones/test-climate-zone/time-programs/heating/2",
+            ),
+            (
+                api.async_get_activities,
+                ("test-climate-zone",),
+                "/climate-zones/test-climate-zone/activities",
+            ),
+            (
+                api.async_get_hot_water_time_program,
+                ("test-hot-water-zone", 3),
+                "/hot-water-zones/test-hot-water-zone/time-programs/3",
+            ),
+        ):
+            with self.subTest(path=path), patch.object(api, "_async_get_json") as request:
+                await read(*args)
+                request.assert_awaited_once_with(path)
+
+
 class DailyConsumptionTest(IsolatedAsyncioTestCase):
     """Check the calendar dates sent to the daily energy endpoint."""
 
@@ -81,6 +109,9 @@ class APIErrorTest(IsolatedAsyncioTestCase):
             (api.async_get_dashboard, ()),
             (api.async_get_appliance_technical_information, ("test-appliance",)),
             (api.async_get_daily_consumption, ("test-appliance", date(2026, 1, 2))),
+            (api.async_get_activities, ("test-climate-zone",)),
+            (api.async_get_heating_time_program, ("test-climate-zone", 1)),
+            (api.async_get_hot_water_time_program, ("test-hot-water-zone", 1)),
         ):
             with self.subTest(read=read.__name__):
                 response.json = AsyncMock(side_effect=read_body)

@@ -16,6 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    APPLIANCE_BINARY_SENSOR_TYPES,
     DOMAIN,
     CLIMATE_ZONE_BINARY_SENSOR_TYPES,
     HOT_WATER_ZONE_BINARY_SENSOR_TYPES,
@@ -33,6 +34,15 @@ async def async_setup_entry(
 
     entities = []
     for appliance in coordinator.data["appliances"]:
+        appliance_id = appliance["applianceId"]
+        for entity_description, transform_func in APPLIANCE_BINARY_SENSOR_TYPES:
+            if appliance.get(entity_description.key) is not None:
+                entities.append(
+                    RemehaHomeBinarySensor(
+                        coordinator, appliance_id, entity_description, transform_func
+                    )
+                )
+
         for climate_zone in appliance["climateZones"]:
             climate_zone_id = climate_zone["climateZoneId"]
             for (
@@ -76,7 +86,7 @@ class RemehaHomeBinarySensor(CoordinatorEntity, BinarySensorEntity):
         coordinator: RemehaHomeUpdateCoordinator,
         item_id: str,
         entity_description: BinarySensorEntityDescription,
-        transform_func: Callable[[str], bool],
+        transform_func: Callable[[str | bool | None], bool | None],
     ) -> None:
         """Create a Remeha Home binary sensor entity."""
         super().__init__(coordinator)
@@ -91,13 +101,9 @@ class RemehaHomeBinarySensor(CoordinatorEntity, BinarySensorEntity):
         return self.coordinator.get_by_id(self.item_id)
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         """Return the measurement value for this sensor."""
-        data = self._data
-        for part in self.entity_description.key.split("."):
-            data = data[part]
-
-        return self.transform_func(data)
+        return self.transform_func(self._data.get(self.entity_description.key))
 
     @property
     def device_info(self) -> DeviceInfo:

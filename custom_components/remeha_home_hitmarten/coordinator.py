@@ -2,6 +2,8 @@
 
 import asyncio
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from json import JSONDecodeError
@@ -27,12 +29,46 @@ from homeassistant.util import dt as dt_util
 from .api import RemehaHomeAPI
 from .const import DOMAIN
 from .energy import EnergyReading, parse_energy
+from .schedule import heating_activities, hot_water_activities, week_schedule
 
 _LOGGER = logging.getLogger(__name__)
 
 CONSUMPTION_INTERVAL_SECONDS = 15 * 60
+SCHEDULE_INTERVAL_SECONDS = 15 * 60
+SCHEDULE_TIMEOUT_SECONDS = 10
 ROLLOVER_HOUR = 6
 FAILURE_LIMIT = 3
+
+
+@contextmanager
+def _optional_read(name: str):
+    """Isolate failures of an optional read, allowing authentication errors through."""
+    try:
+        yield
+    except ConfigEntryAuthFailed:
+        raise
+    except (ContentTypeError, JSONDecodeError, UnicodeDecodeError):
+        _LOGGER.warning("Could not decode %s response as JSON", name)
+    except ClientResponseError as err:
+        if err.status == 401:
+            raise
+        _LOGGER.warning("%s request returned HTTP %s", name.capitalize(), err.status)
+    except TimeoutError:
+        _LOGGER.warning("%s request timed out", name.capitalize())
+    except (ClientError, ConnectionError):
+        _LOGGER.warning("%s request failed", name.capitalize())
+    except Exception:
+        # Never log raw response contents or let malformed optional data disable climate.
+        _LOGGER.warning("Unexpected %s response", name)
+
+
+@dataclass(frozen=True)
+class _ScheduleState:
+    """Cache one clock program, without a week until a read succeeds."""
+
+    program: int
+    last_attempt: float
+    week: dict[str, list[dict]] | None
 
 
 @dataclass(frozen=True)
@@ -100,6 +136,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self.technical_info = {}
         self.hot_water_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._energy: dict[str, _EnergyState] = {}
+        self._schedules: dict[str, _ScheduleState] = {}
         self._consecutive_failures = 0
 
     async def _async_update_data(self):
@@ -139,33 +176,18 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         return self.data
 
     async def _async_read_consumption(self, appliance_id: str, day: date) -> EnergyReading:
-        """Isolate optional energy failures, allowing authentication errors through."""
-        try:
+        """Read one day, returning no counters if the optional request fails."""
+        with _optional_read("consumption"):
             response = await self.api.async_get_daily_consumption(appliance_id, day)
             records = response["data"]
             if not isinstance(records, list):
                 raise TypeError("Expected consumption records")
             _LOGGER.debug("Consumption record count is %s", len(records))
             return parse_energy(records, day)
-        except ConfigEntryAuthFailed:
-            raise
-        except (ContentTypeError, JSONDecodeError, UnicodeDecodeError):
-            _LOGGER.warning("Could not decode consumption response as JSON")
-        except ClientResponseError as err:
-            if err.status == 401:
-                raise
-            _LOGGER.warning("Consumption request returned HTTP %s", err.status)
-        except TimeoutError:
-            _LOGGER.warning("Consumption request timed out")
-        except (ClientError, ConnectionError):
-            _LOGGER.warning("Consumption request failed")
-        except Exception:
-            # Never log raw response contents or let malformed energy data disable climate.
-            _LOGGER.warning("Unexpected consumption response")
         return EnergyReading()
 
     async def _async_poll_and_prepare_data(self):
-        """Prepare all required data before polling energy and publishing the snapshot."""
+        """Prepare all required data before optional reads and publishing the snapshot."""
         dashboard = await self.api.async_get_dashboard()
         appliances = [{**appliance} for appliance in dashboard["appliances"]]
         _LOGGER.debug("Dashboard appliance count is %s", len(appliances))
@@ -177,6 +199,9 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         for appliance in appliances:
             appliance_id = appliance["applianceId"]
             items[appliance_id] = appliance
+            # Without a pressure sensor, Remeha reports that the pressure is not OK.
+            if appliance.get("waterPressure") is None:
+                appliance["waterPressureOK"] = None
 
             if appliance_id not in technical_info:
                 technical_info[appliance_id] = (
@@ -234,6 +259,8 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                 }
             pending_devices.append((appliance_id, appliance_fields, zones))
 
+        # Energy commits a one-time reset, so any read that can still fail goes first.
+        await self._async_update_schedules(appliances)
         await self._async_update_consumption(appliances)
 
         # Wait for the complete snapshot before making any registry changes.
@@ -311,6 +338,64 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
             state = _EnergyState(previous.day, previous.reading, attempt_time, current)
 
         return state.rollover(today)
+
+    async def _async_update_schedules(self, appliances: list[dict]) -> None:
+        """Read the active clock program of every zone that reports one."""
+        for appliance in appliances:
+            for zone in appliance["climateZones"]:
+                await self._async_update_schedule(
+                    zone,
+                    zone["climateZoneId"],
+                    zone.get("activeHeatingClimateTimeProgramNumber"),
+                    self._async_read_heating_schedule,
+                )
+            for zone in appliance["hotWaterZones"]:
+                await self._async_update_schedule(
+                    zone,
+                    zone["hotWaterZoneId"],
+                    zone.get("activeDwhTimeProgramNumber"),
+                    self._async_read_hot_water_schedule,
+                )
+
+    async def _async_read_heating_schedule(self, zone: dict, program: int) -> dict:
+        zone_id = zone["climateZoneId"]
+        response = await self.api.async_get_heating_time_program(zone_id, program)
+        activities = await self.api.async_get_activities(zone_id)
+        return week_schedule(response, heating_activities(activities), program)
+
+    async def _async_read_hot_water_schedule(self, zone: dict, program: int) -> dict:
+        response = await self.api.async_get_hot_water_time_program(zone["hotWaterZoneId"], program)
+        return week_schedule(response, hot_water_activities(zone), program)
+
+    async def _async_update_schedule(
+        self,
+        zone: dict,
+        zone_id: str,
+        program: int | None,
+        read: Callable[[dict, int], Awaitable[dict]],
+    ) -> None:
+        """Refresh a program periodically, or at once when another one becomes active."""
+        if program is None:
+            return
+        attempt_time = monotonic()
+        week = None
+        state = self._schedules.get(zone_id)
+        if state is not None and state.program == program:
+            if attempt_time - state.last_attempt < SCHEDULE_INTERVAL_SECONDS:
+                return
+            week = state.week
+
+        with _optional_read("schedule"):
+            # The thermostat waits for this read, so give up well before the API does.
+            async with asyncio.timeout(SCHEDULE_TIMEOUT_SECONDS):
+                week = await read(zone, program)
+        self._schedules[zone_id] = _ScheduleState(program, attempt_time, week)
+
+    def get_schedule(self, zone_id: str, program: int | None) -> dict[str, list[dict]] | None:
+        """Return the week of a zone's program, or None if that program was not read."""
+        state = self._schedules.get(zone_id)
+        # A program selected in Home Assistant is shown before its schedule is read.
+        return state.week if state is not None and state.program == program else None
 
     def require_hot_water_mode(self, zone_id: str, expected: str | None = None) -> None:
         """Reject dependent writes when the last poll cannot confirm the zone mode."""

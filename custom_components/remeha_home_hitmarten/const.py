@@ -9,12 +9,17 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntityDescription,
     BinarySensorDeviceClass,
 )
-from homeassistant.const import UnitOfEnergy, UnitOfTemperature, UnitOfPressure
+from homeassistant.const import EntityCategory, UnitOfEnergy, UnitOfTemperature, UnitOfPressure
 
 DOMAIN = "remeha_home_hitmarten"
 DEFAULT_ENTRY_TITLE = "Remeha Home"
 
 APPLIANCE_SENSOR_TYPES = [
+    SensorEntityDescription(
+        key="errorStatus",
+        name="Error Status",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
     SensorEntityDescription(
         key="waterPressure",
         name="Water Pressure",
@@ -223,6 +228,10 @@ APPLIANCE_SENSOR_TYPES = [
 
 CLIMATE_ZONE_SENSOR_TYPES = [
     SensorEntityDescription(
+        key="zoneMode",
+        name="Mode",
+    ),
+    SensorEntityDescription(
         key="nextSetpoint",
         name="Next Setpoint",
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
@@ -241,6 +250,16 @@ CLIMATE_ZONE_SENSOR_TYPES = [
     ),
 ]
 
+CLIMATE_ZONE_CLOCK_PROGRAM = SensorEntityDescription(
+    key="activeHeatingClimateTimeProgramNumber",
+    name="Clock Program",
+)
+
+HOT_WATER_ZONE_CLOCK_PROGRAM = SensorEntityDescription(
+    key="activeDwhTimeProgramNumber",
+    name="Clock Program",
+)
+
 HOT_WATER_ZONE_SENSOR_TYPES = [
     SensorEntityDescription(
         key="dhwTemperature",
@@ -253,6 +272,26 @@ HOT_WATER_ZONE_SENSOR_TYPES = [
         key="dhwStatus",
         name="Status",
         entity_registry_enabled_default=False,
+    ),
+]
+
+APPLIANCE_BINARY_SENSOR_TYPES = [
+    (
+        BinarySensorEntityDescription(
+            key="applianceOnline",
+            name="Online",
+            device_class=BinarySensorDeviceClass.CONNECTIVITY,
+            entity_category=EntityCategory.DIAGNOSTIC,
+        ),
+        lambda value: value,
+    ),
+    (
+        BinarySensorEntityDescription(
+            key="waterPressureOK",
+            name="Water Pressure Problem",
+            device_class=BinarySensorDeviceClass.PROBLEM,
+        ),
+        lambda value: None if value is None else not value,
     ),
 ]
 

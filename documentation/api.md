@@ -132,6 +132,9 @@ Response:
 }
 ```
 
+`nextSwitchTime` is the appliance's local time, even though it ends in `Z`. `temporaryOverride.endTime` and `boostModeEndTime` are UTC. A date in year 1 means the time is not set.
+Some appliances have no pressure sensor. They report `waterPressure: null` with `waterPressureOK: false`, which does not indicate a problem.
+
 ## POST `/climate-zones/{climate_zone_id}/modes/manual`
 Set the climate zone to manual mode.
 
@@ -180,6 +183,44 @@ Set the climate zone to anti-frost (off) mode.
 
 ## POST `/climate-zones/{climate_zone_id}/time-programs/heating/{time_program_id}/activate`
 Activate a time program for the schedule mode.
+
+## GET `/climate-zones/{climate_zone_id}/time-programs/heating/{time_program_id}`
+Get the switching points of a heating time program. An unused program has none.
+`day` 0 is Sunday and `time` is local. `activity` refers to a heating activity, described below. A `customValue` replaces that activity's temperature.
+
+Response:
+```json
+{
+  "timeProgramNumber": 1,
+  "type": "Heating",
+  "switchPoints": [
+    { "day": 1, "time": "06:30", "activity": 1, "customValue": null }
+  ]
+}
+```
+
+## GET `/climate-zones/{climate_zone_id}/activities`
+Get the names and temperatures of a zone's activities. `Cooling` and `Heating` activities use the same numbers, so match on `type` too.
+
+Response:
+```json
+[
+  { "activityNumber": 1, "type": "Heating", "name": "Home", "temperature": 20.0 }
+]
+```
+
+## GET `/hot-water-zones/{hot_water_zone_id}/time-programs/{time_program_id}`
+Get the switching points of a hot water time program. `comfortActive` selects the Comfort setpoint when true and Eco when false.
+
+Response:
+```json
+{
+  "timeProgramNumber": 1,
+  "switchPoints": [
+    { "day": 1, "time": "05:00", "comfortActive": true }
+  ]
+}
+```
 
 ## POST `/climate-zones/{climate_zone_id}/modes/fireplacemode`
 Enable or disable fireplace mode.

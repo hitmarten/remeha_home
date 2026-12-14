@@ -20,13 +20,18 @@ You can simply log in using the credentials that you would use in the respective
     - The next schedule setpoint
     - The time at which the next schedule setpoint gets activated
     - The current schedule setpoint
+    - The active clock program with its [weekly schedule](#weekly-schedules)
+    - The mode reported by Remeha, which distinguishes a temporary override (`TemporaryOverride`) from the schedule (`Scheduling`). The climate entity shows both as Auto.
     - Switch to control fireplace mode
 - Each hot water zone exposes:
     - The water temperature, if the appliance measures it
     - A [water heater](https://www.home-assistant.io/integrations/water_heater/) with Schedule, Comfort and Eco modes, if the zone reports its controls. The target temperature belongs to the active setpoint, Comfort or Eco, and changing it keeps the current mode. A combi has no Eco setpoint and always uses its Comfort temperature.
     - A Boost switch, if the appliance supports it. Remeha sets the duration, and the `remaining_minutes` attribute shows the time left when reported. Boost can only start in Schedule mode. Turning it off resumes the schedule. The water heater keeps showing Schedule during a boost.
+    - The active clock program with its [weekly schedule](#weekly-schedules), if reported
 - Each appliance (CV-ketel) exposes the following sensors:
     - The water pressure
+    - A water pressure problem sensor, if the appliance reports a pressure when the integration loads. It becomes unknown if the pressure is no longer reported.
+    - Whether the appliance is online, and the error status as reported by Remeha (for example `Running`)
     - Daily energy consumed and delivered, including electricity and natural gas where reported (disabled by default)
     - Electric Seasonal Efficiency, the unitless ratio reported by Remeha (disabled by default). This is separate from a coefficient of performance (COP) calculated from one day's energy totals.
 
@@ -57,6 +62,22 @@ The integration checks energy every 15 minutes using Home Assistant's local date
 After midnight, the integration checks both days and saves today's readings while Remeha finishes reporting yesterday's energy. It switches to today once it has a reading for today and complete reports for yesterday agree for at least 15 minutes, including when a corrected value repeats. It switches by 06:00 local time even if reports are missing. Each known daily counter shows zero for one refresh before showing today's reading. This lets Home Assistant recognize the new day even when the totals are similar.
 
 After a restart, the integration requests only today to avoid counting yesterday twice. Late additions to yesterday's totals can be missed if Home Assistant restarts during this period.
+
+### Weekly schedules
+The Clock Program sensors show the number of the active program. Their `schedule` attribute contains the week, starting on Monday:
+
+```yaml
+monday:
+  - {time: "00:00", mode: Sleep, setpoint: 17.0}
+  - {time: "06:30", mode: Home, setpoint: 20.0}
+  - {time: "22:30", mode: Sleep, setpoint: 17.0}
+tuesday: ...
+```
+
+- Times are local to the appliance. If a day has no switch at midnight, its `00:00` entry shows the mode carried over from the day before.
+- Heating uses the activity names and temperatures from the Remeha Home app. Hot water uses Comfort and Eco. A combi has no Eco setpoint. Values Remeha does not report are empty.
+- Schedules are read-only. Changes to programs and setpoints appear within about 15 minutes, and selecting another program updates the schedule on the next poll. If a read fails, the sensor keeps the last schedule for that program and tries again after 15 minutes. `schedule` is empty until the active program has been read.
+- Home Assistant does not store the `schedule` attribute in its history.
 
 ### Upgrading Electric Seasonal Efficiency
 The sensor keeps its entity ID. Earlier versions labeled the ratio as kWh. If you enabled this sensor, check [Statistics](https://my.home-assistant.io/redirect/developer_statistics) after upgrading. If Home Assistant flags a unit change, it may pause new statistics for this sensor. Select **Fix issue** and update the old unit to match the unitless sensor **without converting the values**. The recorded numbers are already ratios. Keep the existing statistics to preserve your history. [Home Assistant's statistics guide](https://www.home-assistant.io/docs/tools/dev-tools/#fixing-a-statistics-issue) explains the options.

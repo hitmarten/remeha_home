@@ -3,7 +3,10 @@
     {
       "applianceId": "test-appliance",
       "houseName": "Test Home",
+      "applianceOnline": true,
+      "errorStatus": "Running",
       "waterPressure": 1.6,
+      "waterPressureOK": true,
       "outdoorTemperatureInformation": {
         "applianceOutdoorTemperature": 8.0
       },
@@ -30,7 +33,11 @@
           "hotWaterZoneId": "test-hot-water-zone",
           "name": "Test Hot Water Zone",
           "dhwTemperature": 51.0,
-          "dhwStatus": "Idle"
+          "dhwStatus": "Idle",
+          "dhwType": "Tank",
+          "comfortSetPoint": 55.0,
+          "reducedSetpoint": 45.0,
+          "activeDwhTimeProgramNumber": 1
         }
       ]
     }
