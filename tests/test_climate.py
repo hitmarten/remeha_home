@@ -33,6 +33,11 @@ class ClimateControlTest(HomeAssistantTestCase):
         zone = dashboard["appliances"][0]["climateZones"][0]
         zone["zoneMode"] = mode
         zone["activeHeatingClimateTimeProgramNumber"] = 2
+        self.api.async_get_heating_time_program.return_value["timeProgramNumber"] = 2
+        self.api.async_get_activities.return_value = [
+            activity for activity in self.api.async_get_activities.return_value
+            if activity["type"] == "Heating"
+        ]
         entry = make_config_entry("Test Home", minor_version=2)
         await self.hass.config_entries.async_add(entry)
         await self.hass.async_block_till_done()
@@ -384,7 +389,7 @@ class ClimateCoolingTest(HomeAssistantTestCase):
 
         async def read_activities(zone_id):
             kinds = ["Cooling", "Heating"] if zone_id == "by_activity" else ["Heating"]
-            return [{"type": kind} for kind in kinds]
+            return [{"type": kind, "activityNumber": 1} for kind in kinds]
 
         self.api.async_get_activities.side_effect = read_activities
         await self.load_zones(
@@ -397,7 +402,24 @@ class ClimateCoolingTest(HomeAssistantTestCase):
         self.assert_cooling("by_activity", True)
         self.assert_cooling("heat_only", False)
         self.assert_cooling("unreported", False)
-        self.assertNotIn(call("by_capability"), self.api.async_get_activities.mock_calls)
+        # Even a confirmed cooling zone needs activity names for its heating program.
+        self.assertEqual(self.api.async_get_activities.await_args_list, [
+            call("by_capability"), call("by_activity"), call("heat_only"), call("unreported")
+        ])
+
+    async def test_cooling_without_a_program(self) -> None:
+        """Only fetch activities for an unscheduled zone if cooling is unconfirmed."""
+        await self.load_zones(
+            yes={"zoneMode": "Manual", "capabilityCooling": True,
+                 "activeHeatingClimateTimeProgramNumber": None},
+            check={"zoneMode": "Manual", "capabilityCooling": False,
+                   "activeHeatingClimateTimeProgramNumber": None},
+        )
+        self.assert_cooling("yes", True)
+        self.assert_cooling("check", True)
+        await self.coordinator.async_refresh()
+        self.api.async_get_activities.assert_awaited_once_with("check")
+        self.api.async_get_heating_time_program.assert_not_called()
 
     async def test_missing_capability_keeps_confirmed_value(self) -> None:
         """Drop cooling only after the zone's activities rule it out."""
@@ -410,6 +432,8 @@ class ClimateCoolingTest(HomeAssistantTestCase):
         self.assert_cooling("zone", True)
 
         self.zones["zone"]["capabilityCooling"] = False
+        self.api.async_get_activities.return_value = [{"activityNumber": 1, "type": "Heating"}]
+        self.clock.return_value += 900
         self.api.async_get_activities.side_effect = TimeoutError()
         await self.coordinator.async_refresh()
         self.assert_cooling("zone", True)
@@ -421,7 +445,7 @@ class ClimateCoolingTest(HomeAssistantTestCase):
     async def test_incomplete_activities_keep_confirmed_value(self) -> None:
         """Ride out failed and partial activity reads until a complete answer."""
         read = self.api.async_get_activities
-        read.return_value = [{"type": "Cooling"}, {"type": "Heating"}]
+        read.return_value = load_fixture("schedules.json")["activities"]
         await self.load_zones(zone={"zoneMode": "Manual", "capabilityCooling": False})
         self.assert_cooling("zone", True)
 
@@ -437,6 +461,9 @@ class ClimateCoolingTest(HomeAssistantTestCase):
             None,
             [],
             [{}],
+            [{"type": None}, {"type": "Heating"}],
+            [{"type": ""}],
+            [{"type": "Unknown"}],
             {"message": CLOUD_ERROR_MARKER},
         ):
             with self.subTest(result=result):
@@ -450,10 +477,17 @@ class ClimateCoolingTest(HomeAssistantTestCase):
                 self.assert_cooling("zone", True)
 
         read.side_effect = None
-        read.return_value = [{"type": "Heating"}]
+        read.return_value = [{"type": "Heating", "activityNumber": 1}]
         self.clock.return_value += 900
         await self.coordinator.async_refresh()
         self.assert_cooling("zone", False)
+
+    async def test_cooling_survives_program_outage(self) -> None:
+        """A missing program response must not prevent discovery from activities."""
+        self.api.async_get_heating_time_program.side_effect = TimeoutError()
+        await self.load_zones(zone={"zoneMode": "Manual", "capabilityCooling": False})
+        self.assert_cooling("zone", True)
+        self.api.async_get_activities.assert_awaited_once_with("zone")
 
     async def test_cooling_action(self) -> None:
         """Report active cooling in Auto and Heat/Cool, and Off during frost protection."""

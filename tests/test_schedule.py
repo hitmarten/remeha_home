@@ -75,6 +75,9 @@ class ClockProgramTest(LoadedEntryTestCase):
         """Order the week from Monday and carry each day's last activity over midnight."""
         await self.load()
         self.assertEqual(self.state(HEATING).state, "1")
+        self.api.async_get_activities.assert_awaited_once_with("test-climate-zone")
+        climate = self.state("test-climate-zone", "climate")
+        self.assertIn("heat_cool", climate.attributes["hvac_modes"])
         self.assertEqual(
             list(self.schedule(HEATING).items()),
             [
@@ -146,11 +149,13 @@ class ClockProgramTest(LoadedEntryTestCase):
         self.assertEqual(self.state(HEATING).state, "2")
         self.assertEqual(self.schedule(HEATING)["monday"], [entry("00:00", "Home", 20.0)])
 
-        await self.poll(899)
+        # Program two reused the activities from the first read at t=0.
+        # Refresh both at t=900 so the data cannot drift another 15 minutes.
         self.assertEqual(read.await_count, 2)
+        self.assertEqual(self.api.async_get_activities.await_count, 1)
         await self.poll(1)
         self.assertEqual(read.await_count, 3)
-        self.assertEqual(self.api.async_get_activities.await_count, 3)
+        self.assertEqual(self.api.async_get_activities.await_count, 2)
 
     async def test_mismatched_program_is_never_relabelled(self) -> None:
         """A delayed response for program one cannot populate program two."""

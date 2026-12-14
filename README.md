@@ -46,7 +46,7 @@ Remeha has one manual mode for both heating and cooling. The appliance decides w
 
 Automations that send `hvac_mode: heat` to a zone that can cool still work. They select manual mode, as before, and the entity then shows `heat_cool`. This **does not prevent cooling**. Update triggers, conditions and templates that check whether such a zone's state is `heat` to check for `heat_cool` instead.
 
-The integration checks cooling activities every 15 minutes. If Remeha leaves out this information, the zone keeps its last known modes. After a restart, a zone shows Heat until Remeha confirms that it can cool.
+The integration checks cooling activities every 15 minutes and shares the result with the weekly heating schedule. If Remeha leaves out this information, the zone keeps its last known modes. After a restart, a zone shows Heat until Remeha confirms that it can cool.
 
 ### Holding a temperature for a fixed time
 Use `remeha_home_hitmarten.set_temporary_override` to hold a temperature for 1 minute to 7 days. The zone must be in Auto and support an override end time. The appliance stores the end time and resumes the schedule itself, even if Home Assistant is restarting or offline.
