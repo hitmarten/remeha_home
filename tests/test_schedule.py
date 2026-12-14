@@ -137,6 +137,7 @@ class ClockProgramTest(LoadedEntryTestCase):
         read.assert_awaited_once_with("test-climate-zone", 1)
 
         other = load_fixture("schedules.json")["heating"]
+        other["timeProgramNumber"] = 2
         other["switchPoints"] = [{"day": 2, "time": "07:00", "activity": 1}]
         read.return_value = other
         self.climate_zone["activeHeatingClimateTimeProgramNumber"] = 2
@@ -150,6 +151,29 @@ class ClockProgramTest(LoadedEntryTestCase):
         await self.poll(1)
         self.assertEqual(read.await_count, 3)
         self.assertEqual(self.api.async_get_activities.await_count, 3)
+
+    async def test_mismatched_program_is_never_relabelled(self) -> None:
+        """A delayed response for program one cannot populate program two."""
+        await self.load()
+        self.climate_zone["activeHeatingClimateTimeProgramNumber"] = 2
+        self.hot_water_zone["activeDwhTimeProgramNumber"] = 2
+        await self.poll()
+        for sensor in (HEATING, HOT_WATER):
+            self.assertEqual(self.state(sensor).state, "2")
+            self.assertIsNone(self.schedule(sensor))
+
+        heating = self.api.async_get_heating_time_program.return_value
+        water = self.api.async_get_hot_water_time_program.return_value
+        heating["timeProgramNumber"] = water["timeProgramNumber"] = 2
+        await self.poll(900)
+        known = [self.schedule(sensor) for sensor in (HEATING, HOT_WATER)]
+        self.assertTrue(all(known))
+
+        del heating["timeProgramNumber"]
+        water["timeProgramNumber"] = 1
+        heating["switchPoints"] = water["switchPoints"] = []
+        await self.poll(900)
+        self.assertEqual([self.schedule(sensor) for sensor in (HEATING, HOT_WATER)], known)
 
     async def test_failed_reads_keep_only_the_same_program(self) -> None:
         """Keep polling the thermostat without showing a schedule for another program."""
@@ -221,18 +245,18 @@ class ClockProgramTest(LoadedEntryTestCase):
         """Leave unknown activities empty, but reject points that cannot be placed."""
         await self.load()
         read = self.api.async_get_heating_time_program
-        read.return_value = {"switchPoints": [{"day": 1, "time": "06:30", "activity": 9}]}
+        read.return_value = {"timeProgramNumber": 1, "switchPoints": [{"day": 1, "time": "06:30", "activity": 9}]}
         await self.poll(900)
         self.assertEqual(self.schedule(HEATING)["monday"][1], entry("06:30", None, None))
 
-        read.return_value = {"switchPoints": None}
+        read.return_value = {"timeProgramNumber": 1, "switchPoints": None}
         await self.poll(900)
         empty = self.schedule(HEATING)
         self.assertEqual(len(empty), 7)
         self.assertFalse(any(empty.values()))
 
         for point in ({"time": "06:30"}, {"day": 7, "time": "06:30"}, {"day": 1, "time": "25:00"}):
-            read.return_value = {"switchPoints": [{**point, "activity": 1}]}
+            read.return_value = {"timeProgramNumber": 1, "switchPoints": [{**point, "activity": 1}]}
             with (
                 self.subTest(point=point),
                 self.assertLogs(RemehaHomeUpdateCoordinator.__module__, "WARNING"),

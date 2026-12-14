@@ -24,8 +24,13 @@ def hot_water_activities(zone: dict) -> Activities:
     return {True: ("Comfort", zone.get("comfortSetPoint")), False: ("Eco", eco)}
 
 
-def week_schedule(program: dict, activities: Activities) -> dict[str, list[dict]]:
+def week_schedule(
+    program: dict, activities: Activities, expected_number: int
+) -> dict[str, list[dict]]:
     """List each day's activities, starting with the one still active at midnight."""
+    number = program.get("timeProgramNumber")
+    if isinstance(number, bool) or number != expected_number:
+        raise ValueError("Unexpected time program number")
     week = {day: [] for day in DAYS}
     for point in program["switchPoints"] or []:
         # Skipping a point without a valid day or time would show the wrong activity.

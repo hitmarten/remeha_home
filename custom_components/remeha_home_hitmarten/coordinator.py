@@ -331,11 +331,11 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         zone_id = zone["climateZoneId"]
         response = await self.api.async_get_heating_time_program(zone_id, program)
         activities = await self.api.async_get_activities(zone_id)
-        return week_schedule(response, heating_activities(activities))
+        return week_schedule(response, heating_activities(activities), program)
 
     async def _async_read_hot_water_schedule(self, zone: dict, program: int) -> dict:
         response = await self.api.async_get_hot_water_time_program(zone["hotWaterZoneId"], program)
-        return week_schedule(response, hot_water_activities(zone))
+        return week_schedule(response, hot_water_activities(zone), program)
 
     async def _async_update_schedule(
         self,
