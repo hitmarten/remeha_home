@@ -23,8 +23,10 @@ You can simply log in using the credentials that you would use in the respective
     - The active clock program with its [weekly schedule](#weekly-schedules)
     - The mode reported by Remeha, which distinguishes a temporary override (`TemporaryOverride`) from the schedule (`Scheduling`). The climate entity shows both as Auto.
     - Switch to control fireplace mode
-- Each hot water zone exposes the following sensors:
-    - The water temperature
+- Each hot water zone exposes:
+    - The water temperature, if the appliance measures it
+    - A [water heater](https://www.home-assistant.io/integrations/water_heater/) with Schedule, Comfort and Eco modes, if the zone reports its controls. The target temperature belongs to the active setpoint, Comfort or Eco, and changing it keeps the current mode. A combi has no Eco setpoint and always uses its Comfort temperature.
+    - A Boost switch, if the appliance supports it. Remeha sets the duration, and the `remaining_minutes` attribute shows the time left when reported. Boost can only start in Schedule mode. Turning it off resumes the schedule. The water heater keeps showing Schedule during a boost.
     - The active clock program with its [weekly schedule](#weekly-schedules), if reported
 - Each appliance (CV-ketel) exposes the following sensors:
     - The water pressure
@@ -37,6 +39,22 @@ You can simply log in using the credentials that you would use in the respective
 When a zone is off, `climate.turn_on` switches it to Auto and resumes its active clock program. If the zone is already on, the action leaves manual settings, schedules and temporary temperature overrides unchanged. It also leaves zones with an unknown mode unchanged.
 
 To start manual heating, use `climate.set_hvac_mode` with `hvac_mode: heat`. To cancel a temporary override and resume the schedule, use `hvac_mode: auto`.
+
+### Holding a temperature for a fixed time
+Use `remeha_home_hitmarten.set_temporary_override` to hold a temperature for 1 minute to 7 days. The zone must be in Auto and support an override end time. The appliance stores the end time and resumes the schedule itself, even if Home Assistant is restarting or offline.
+
+```yaml
+action: remeha_home_hitmarten.set_temporary_override
+target:
+  entity_id: climate.study
+data:
+  temperature: 19.5
+  duration: "03:00:00"
+```
+
+Enter the temperature in °C, within the zone's limits. The override continues through schedule changes until its end time. Running the action again replaces the current override. Changing the zone in the Remeha Home app can change the end time.
+
+The climate entity's `override_end_time` attribute shows the end time reported by Remeha, in UTC. It can take about a minute to update after you run the action, and is empty when no override is active. Changing the target temperature in Auto with `climate.set_temperature` or the thermostat card still lasts until the next schedule change.
 
 ### Daily energy readings
 The integration checks energy every 15 minutes using Home Assistant's local date. A counter stays unknown until its first reading. If data is incomplete or Remeha corrects a total downward, the sensor keeps the highest confirmed value for that day. This prevents a false meter reset, but the displayed total can exceed the corrected value.
@@ -83,6 +101,10 @@ Click the button or follow the instructions.
 
 If you previously installed this fork manually in `custom_components/remeha_home`, rename that folder to `remeha_home_hitmarten` before updating. Restart Home Assistant after copying the files.
 
+### Upgrading from v0.1.9
+
+Keep your existing integration entry when updating. On startup, the integration links each climate and hot-water zone to its appliance and repairs missing links. Existing device and entity IDs, including entity IDs you renamed, stay the same.
+
 ## Setup
 1. In Home Assitant click on `Configuration`
 1. Click on `Devices & Services`
@@ -120,3 +142,15 @@ CI runs the suite against the pinned Home Assistant version and the official sta
 For manual Home Assistant testing, run `scripts/develop` and open `http://localhost:8123`. This instance uses the repository's `config/` directory.
 
 See [AGENTS.md](AGENTS.md) for a map of the integration and guidance on test fixtures.
+
+### Verifying a HACS release
+
+The test suite builds the release ZIP and extracts it into a temporary Home Assistant directory. To build the same archive locally, run `python3 scripts/build_release.py <tag> /tmp/remeha-release` with the candidate tag. The ZIP contains the integration files at its root. Only the packaged manifest receives the tag.
+
+Before upload, the build reopens the ZIP and checks its integrity, HACS filename, integration entry point, domain and release tag.
+
+Before a stable release, use a test instance with v0.1.9 installed through HACS.
+
+1. Record the device and entity IDs, then upgrade to the candidate through HACS and restart Home Assistant.
+2. Check that `custom_components/remeha_home_hitmarten/manifest.json` contains the candidate tag and the integration loads.
+3. Confirm that both zone types link to the correct appliance and that the original IDs remain without duplicates after a reload.

@@ -20,6 +20,7 @@ PLATFORMS: list[Platform] = [
     Platform.CLIMATE,
     Platform.SENSOR,
     Platform.SWITCH,
+    Platform.WATER_HEATER,
 ]
 
 _EMAIL_TITLE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
@@ -62,7 +63,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     oauth_session = config_entry_oauth2_flow.OAuth2Session(hass, entry, implementation)
     api = RemehaHomeAPI(oauth_session)
-    coordinator = RemehaHomeUpdateCoordinator(hass, api)
+    coordinator = RemehaHomeUpdateCoordinator(hass, api, entry)
 
     await coordinator.async_config_entry_first_refresh()
 

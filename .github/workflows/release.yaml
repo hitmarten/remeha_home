@@ -17,19 +17,18 @@ jobs:
       - name: "Checkout the repository"
         uses: "actions/checkout@v4.1.0"
 
-      - name: "Adjust version number"
-        shell: "bash"
-        run: |
-          yq -i -o json '.version="${{ github.event.release.tag_name }}"' \
-            "${{ github.workspace }}/custom_components/remeha_home_hitmarten/manifest.json"
+      - name: "Set up Python"
+        uses: actions/setup-python@v4.7.1
+        with:
+          python-version: "3.12"
 
-      - name: "ZIP the integration directory"
-        shell: "bash"
-        run: |
-          cd "${{ github.workspace }}/custom_components/remeha_home_hitmarten"
-          zip remeha_home.zip -r ./
+      - name: "Build and verify the HACS release ZIP"
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python3 scripts/build_release.py "$RELEASE_TAG" dist
 
       - name: "Upload the ZIP file to the release"
         uses: softprops/action-gh-release@v0.1.15
         with:
-          files: ${{ github.workspace }}/custom_components/remeha_home_hitmarten/remeha_home.zip
+          files: dist/remeha_home.zip
+          fail_on_unmatched_files: true

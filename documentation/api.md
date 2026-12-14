@@ -158,7 +158,7 @@ Request:
 ```
 
 ## POST `/climate-zones/{climate_zone_id}/modes/temporary-override`
-Set the climate zone to temporary override mode.
+Set the climate zone to temporary override mode until the next schedule transition.
 
 Request:
 ```json
@@ -166,6 +166,17 @@ Request:
   "roomTemperatureSetPoint": 20.0
 }
 ```
+
+If the dashboard reports `capabilityTemporaryOverrideEndTime: true` for the zone, add an `endTime` in UTC to choose when the appliance resumes its schedule. The override can span schedule transitions.
+
+```json
+{
+  "roomTemperatureSetPoint": 21.0,
+  "endTime": "2026-01-15T22:30:00Z"
+}
+```
+
+The dashboard returns the end time, also in UTC, in `temporaryOverride.endTime`. A date in year 1 means no end time is set.
 
 ## POST `/climate-zones/{climate_zone_id}/modes/anti-frost`
 Set the climate zone to anti-frost (off) mode.
@@ -230,8 +241,12 @@ Switch to the Schedule mode for the hot water zone.
 ## POST `/hot-water-zones/{hot_water_zone_id}/modes/continuous-comfort`
 Switch to the Comfort mode for the hot water zone.
 
+## POST `/hot-water-zones/{hot_water_zone_id}/modes/boost`
+Heat the water to the Comfort temperature for a duration chosen by Remeha. The request has no body and is only accepted while `dhwZoneMode` is `Scheduling`.
+During a boost, `dhwZoneMode` is `Boost` and `boostModeEndTime` contains the end time in UTC. Switch to the Schedule mode to stop it.
+
 ## POST `/hot-water-zones/{hot_water_zone_id}/reduced-setpoint`
-Set the target temperature of the Eco mode for the hot water zone.
+Set the target temperature of the Eco mode for the hot water zone. Only zones with `dhwType` `Tank` accept this request.
 
 Request:
 ```json

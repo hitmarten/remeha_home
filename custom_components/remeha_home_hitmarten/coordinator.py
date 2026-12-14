@@ -1,6 +1,7 @@
 """Coordinator for fetching the Remeha Home data."""
 
 import asyncio
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -17,10 +18,12 @@ from aiohttp import (
     ContentTypeError,
 )
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from .api import RemehaHomeAPI
@@ -115,18 +118,23 @@ class _EnergyState:
 class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
     """Remeha Home update coordinator."""
 
-    def __init__(self, hass: HomeAssistant, api: RemehaHomeAPI) -> None:
+    def __init__(
+        self, hass: HomeAssistant, api: RemehaHomeAPI, entry: ConfigEntry | None = None
+    ) -> None:
         """Initialize Remeha Home update coordinator."""
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=DOMAIN,
             update_interval=timedelta(seconds=60),
         )
         self.api = api
         self.items = {}
         self.device_info = {}
+        self._appliance_device_ids: dict[str, str] = {}
         self.technical_info = {}
+        self.hot_water_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._energy: dict[str, _EnergyState] = {}
         self._schedules: dict[str, _ScheduleState] = {}
         self._consecutive_failures = 0
@@ -186,7 +194,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
 
         # Loaded entities still query their IDs when a dashboard omits a zone.
         items = self.items.copy()
-        device_info = self.device_info.copy()
+        pending_devices = []
         technical_info = self.technical_info.copy()
         for appliance in appliances:
             appliance_id = appliance["applianceId"]
@@ -201,12 +209,13 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                 )
                 _LOGGER.debug("Technical information request succeeded")
 
-            device_info[appliance_id] = DeviceInfo(
-                identifiers={(DOMAIN, appliance_id)},
-                name=appliance["houseName"],
-                manufacturer="Remeha",
-                model=technical_info[appliance_id]["applianceName"],
-            )
+            appliance_fields = {
+                "identifiers": {(DOMAIN, appliance_id)},
+                "name": appliance["houseName"],
+                "manufacturer": "Remeha",
+                "model": technical_info[appliance_id]["applianceName"],
+            }
+            zones = {}
 
             for climate_zone in appliance["climateZones"]:
                 climate_zone_id = climate_zone["climateZoneId"]
@@ -230,34 +239,55 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                     }
 
                 items[climate_zone_id] = climate_zone
-                device_info[climate_zone_id] = DeviceInfo(
-                    identifiers={(DOMAIN, climate_zone_id)},
-                    name=climate_zone["name"],
-                    manufacturer="Remeha",
-                    model=gateway_info["name"],
-                    hw_version=gateway_info["hardwareVersion"],
-                    sw_version=gateway_info["softwareVersion"],
-                    via_device=(DOMAIN, appliance_id),
-                )
+                zones[climate_zone_id] = {
+                    "identifiers": {(DOMAIN, climate_zone_id)},
+                    "name": climate_zone["name"],
+                    "manufacturer": "Remeha",
+                    "model": gateway_info["name"],
+                    "hw_version": gateway_info["hardwareVersion"],
+                    "sw_version": gateway_info["softwareVersion"],
+                }
 
             for hot_water_zone in appliance["hotWaterZones"]:
                 hot_water_zone_id = hot_water_zone["hotWaterZoneId"]
                 items[hot_water_zone_id] = hot_water_zone
-                device_info[hot_water_zone_id] = DeviceInfo(
-                    identifiers={(DOMAIN, hot_water_zone_id)},
-                    name=hot_water_zone["name"],
-                    manufacturer="Remeha",
-                    model="Hot Water Zone",
-                    via_device=(DOMAIN, appliance_id),
-                )
+                zones[hot_water_zone_id] = {
+                    "identifiers": {(DOMAIN, hot_water_zone_id)},
+                    "name": hot_water_zone["name"],
+                    "manufacturer": "Remeha",
+                    "model": "Hot Water Zone",
+                }
+            pending_devices.append((appliance_id, appliance_fields, zones))
 
         # Energy commits a one-time reset, so any read that can still fail goes first.
         await self._async_update_schedules(appliances)
         await self._async_update_consumption(appliances)
+
+        # Wait for the complete snapshot before making any registry changes.
+        device_info = self.device_info.copy()
+        for appliance_id, appliance_fields, zones in pending_devices:
+            zone_link_fields = self._register_appliance(appliance_id, appliance_fields)
+            device_info[appliance_id] = DeviceInfo(**appliance_fields)
+            for zone_id, zone_fields in zones.items():
+                device_info[zone_id] = DeviceInfo(**zone_fields, **zone_link_fields)
+
         self.items = items
         self.device_info = device_info
         self.technical_info = technical_info
         return {**dashboard, "appliances": appliances}
+
+    def _register_appliance(self, appliance_id: str, appliance_fields: dict) -> dict:
+        """Register once per entry load and select the supported zone link field."""
+        if self.config_entry is None:
+            return {}
+        if appliance_id not in self._appliance_device_ids:
+            device = device_registry.async_get(self.hass).async_get_or_create(
+                config_entry_id=self.config_entry.entry_id, **appliance_fields
+            )
+            self._appliance_device_ids[appliance_id] = device.id
+        if "via_device_id" in DeviceInfo.__annotations__:
+            return {"via_device_id": self._appliance_device_ids[appliance_id]}
+        return {"via_device": (DOMAIN, appliance_id)}
 
     async def _async_update_consumption(self, appliances: list[dict]) -> None:
         """Commit all appliances together in case a later request needs reauthentication."""
@@ -366,6 +396,19 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         state = self._schedules.get(zone_id)
         # A program selected in Home Assistant is shown before its schedule is read.
         return state.week if state is not None and state.program == program else None
+
+    def require_hot_water_mode(self, zone_id: str, expected: str | None = None) -> None:
+        """Reject dependent writes when the last poll cannot confirm the zone mode."""
+        # Transient failures reuse the dashboard, including any optimistic mode.
+        if self.last_update_success and not self._consecutive_failures:
+            for appliance in self.data["appliances"]:
+                for zone in appliance["hotWaterZones"]:
+                    if zone["hotWaterZoneId"] == zone_id and zone.get("dhwZoneMode"):
+                        if expected is None or zone["dhwZoneMode"] == expected:
+                            return
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="hot_water_mode_unconfirmed"
+        )
 
     def get_by_id(self, item_id: str):
         """Return item with the specified item id."""
