@@ -167,19 +167,23 @@ class RemehaHomeBoostSwitch(RemehaHomeSwitch):
 
     async def async_turn_on(self, **kwargs):
         """Start a boost, which Remeha only accepts while following the schedule."""
-        if self.is_on:
-            return
-        if self._data["dhwZoneMode"] != "Scheduling":
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="boost_requires_schedule"
-            )
-        await self.api.async_set_hot_water_mode(self.zone_id, "boost")
-        # Skip the refresh cooldown so an immediate stop sees the running boost.
-        await self.coordinator.async_refresh()
+        async with self.coordinator.hot_water_locks[self.zone_id]:
+            self.coordinator.require_hot_water_mode(self.zone_id)
+            if self.is_on:
+                return
+            if self._data["dhwZoneMode"] != "Scheduling":
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="boost_requires_schedule"
+                )
+            await self.api.async_set_hot_water_mode(self.zone_id, "boost")
+            # Skip the refresh cooldown so an immediate stop sees the running boost.
+            await self.coordinator.async_refresh()
 
     async def async_turn_off(self, **kwargs):
         """Stop a running boost and resume the schedule."""
-        if not self.is_on:
-            return
-        await self.api.async_set_hot_water_mode(self.zone_id, "schedule")
-        await self.coordinator.async_refresh()
+        async with self.coordinator.hot_water_locks[self.zone_id]:
+            self.coordinator.require_hot_water_mode(self.zone_id)
+            if not self.is_on:
+                return
+            await self.api.async_set_hot_water_mode(self.zone_id, "schedule")
+            await self.coordinator.async_refresh()

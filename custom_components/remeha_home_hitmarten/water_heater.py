@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable
 from typing import Any
 
@@ -87,8 +86,7 @@ class RemehaHomeWaterHeaterEntity(CoordinatorEntity, WaterHeaterEntity):
         super().__init__(coordinator)
         self.api = api
         self.hot_water_zone_id = hot_water_zone_id
-        # A second write must not snapshot an unconfirmed mode or setpoint.
-        self._write_lock = asyncio.Lock()
+        self._write_lock = coordinator.hot_water_locks[hot_water_zone_id]
         self._attr_unique_id = "_".join([DOMAIN, hot_water_zone_id])
 
     @property
@@ -150,20 +148,36 @@ class RemehaHomeWaterHeaterEntity(CoordinatorEntity, WaterHeaterEntity):
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
         """Set new operation mode."""
-        remeha_mode, endpoint = OPERATION_TO_REMEHA_MODE[operation_mode]
         async with self._write_lock:
-            await self._async_write(
-                {"dhwZoneMode": remeha_mode},
-                self.api.async_set_hot_water_mode(self.hot_water_zone_id, endpoint),
+            await self._async_set_mode(operation_mode)
+
+    async def _async_set_mode(self, operation_mode: str) -> str:
+        """Change mode under the zone lock and return the expected dashboard mode."""
+        if operation_mode not in OPERATION_TO_REMEHA_MODE:
+            raise ServiceValidationError(
+                translation_domain="water_heater",
+                translation_key="not_valid_operation_mode",
+                translation_placeholders={
+                    "entity_id": self.entity_id,
+                    "operation_mode": operation_mode,
+                    "operation_list": ", ".join(self.operation_list),
+                },
             )
+        remeha_mode, endpoint = OPERATION_TO_REMEHA_MODE[operation_mode]
+        await self._async_write(
+            {"dhwZoneMode": remeha_mode},
+            self.api.async_set_hot_water_mode(self.hot_water_zone_id, endpoint),
+        )
+        return remeha_mode
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set the setpoint of the current activity, after any requested mode."""
-        if (operation_mode := kwargs.get(ATTR_OPERATION_MODE)) is not None:
-            await self.async_handle_set_operation_mode(operation_mode)
-
+        """Keep any requested mode and its setpoint in the same critical section."""
         temperature = kwargs[ATTR_TEMPERATURE]
         async with self._write_lock:
+            expected = None
+            if (operation_mode := kwargs.get(ATTR_OPERATION_MODE)) is not None:
+                expected = await self._async_set_mode(operation_mode)
+            self.coordinator.require_hot_water_mode(self.hot_water_zone_id, expected)
             # Home Assistant does not check water heater limits itself.
             if not self.min_temp <= temperature <= self.max_temp:
                 raise ServiceValidationError(

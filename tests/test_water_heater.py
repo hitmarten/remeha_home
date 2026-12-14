@@ -1,13 +1,15 @@
 """Verify hot water controls and their visible Home Assistant state."""
 
 import asyncio
+import json
 from copy import deepcopy
 from datetime import UTC, datetime
-from unittest import IsolatedAsyncioTestCase
+from pathlib import Path
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
 from homeassistant.const import ATTR_ENTITY_ID
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry
 
 from custom_components.remeha_home_hitmarten.api import RemehaHomeAPI
@@ -140,6 +142,41 @@ class WaterHeaterTest(HotWaterTestCase):
         await self.call("set_temperature", temperature=50, operation_mode="schedule")
         self.api.async_set_hot_water_setpoint.assert_awaited_once_with(ZONE_ID, "comfort", 50)
 
+    async def test_combined_write_keeps_its_mode(self) -> None:
+        """A queued change to Eco must not redirect a Comfort setpoint."""
+        await self.load_zone("tank")
+
+        async def change_mode(zone_id, endpoint):
+            await asyncio.sleep(0)
+            self.polled_zone["dhwZoneMode"] = (
+                "ContinuousComfort" if endpoint == "continuous-comfort" else "Off"
+            )
+
+        self.api.async_set_hot_water_mode.side_effect = change_mode
+        await asyncio.gather(
+            self.call("set_temperature", operation_mode="comfort", temperature=50),
+            self.call("set_operation_mode", operation_mode="eco"),
+        )
+        self.api.async_set_hot_water_setpoint.assert_awaited_once_with(ZONE_ID, "comfort", 50)
+        self.assert_heater("eco", 45, (10, 60))
+
+    async def test_unconfirmed_schedule_stops_temperature_write(self) -> None:
+        """Cached data after a timeout cannot tell which setpoint the schedule uses."""
+        await self.load_zone("tank", dhwZoneMode="Off")
+        self.api.async_get_dashboard.side_effect = TimeoutError()
+        with self.assertRaises(HomeAssistantError):
+            await self.call("set_temperature", operation_mode="schedule", temperature=52)
+        with self.assertRaises(HomeAssistantError):
+            await self.call("set_temperature", temperature=52)
+        self.api.async_set_hot_water_setpoint.assert_not_called()
+
+    async def test_mode_not_yet_applied(self) -> None:
+        """A delayed dashboard must not redirect a Comfort write to Eco."""
+        await self.load_zone("tank", dhwZoneMode="Off")
+        with self.assertRaises(HomeAssistantError):
+            await self.call("set_temperature", operation_mode="comfort", temperature=52)
+        self.api.async_set_hot_water_setpoint.assert_not_called()
+
     async def test_temperature_outside_limits(self) -> None:
         """Reject a temperature outside the active setpoint's limits without a request."""
         await self.load_zone("tank")
@@ -217,6 +254,28 @@ class BoostSwitchTest(HotWaterTestCase):
         # The stop followed a recent refresh, yet its result must already be visible.
         self.assert_boost("off", "schedule")
 
+    async def test_boost_waits_for_rejected_schedule(self) -> None:
+        """Do not start Boost using the heater's unconfirmed Schedule mode."""
+        await self.load_zone("tank", dhwZoneMode="Off")
+
+        async def reject(zone_id, endpoint):
+            await asyncio.sleep(0)
+            raise ConnectionError()
+
+        self.api.async_set_hot_water_mode.side_effect = reject
+        results = await asyncio.gather(
+            self.hass.services.async_call(
+                "water_heater", "set_operation_mode",
+                {ATTR_ENTITY_ID: self.entity_id("water_heater"), "operation_mode": "schedule"},
+                blocking=True,
+            ),
+            self.call("turn_on"),
+            return_exceptions=True,
+        )
+        self.assertIsInstance(results[0], ConnectionError)
+        self.assertIsInstance(results[1], ServiceValidationError)
+        self.api.async_set_hot_water_mode.assert_awaited_once_with(ZONE_ID, "schedule")
+
     async def test_unreported_end_time(self) -> None:
         """Omit the remaining time when the cloud has no end time."""
         await self.load_zone("tank", dhwZoneMode="Boost")
@@ -278,3 +337,23 @@ class HotWaterRequestTest(IsolatedAsyncioTestCase):
                         f"/hot-water-zones/zone/{activity}-setpoint",
                         json={f"{activity}Setpoint": 50.0},
                     )
+
+
+class TranslationTest(TestCase):
+    """Check that translated errors survive merging new services."""
+
+    def test_error_translations(self) -> None:
+        """Reject duplicate keys and missing errors in every language."""
+        def unique_keys(pairs):
+            self.assertEqual(len(pairs), len(dict(pairs)))
+            return dict(pairs)
+
+        translations = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN / "translations"
+        for lang in ("en", "fr", "nl"):
+            with self.subTest(lang=lang):
+                content = (translations / f"{lang}.json").read_text(encoding="utf-8")
+                errors = json.loads(content, object_pairs_hook=unique_keys)["exceptions"]
+                for key in ("boost_requires_schedule", "hot_water_temperature_out_of_range",
+                            "hot_water_mode_unconfirmed", "timed_override_unsupported",
+                            "timed_override_requires_auto", "timed_override_temperature"):
+                    self.assertTrue(errors[key]["message"])
