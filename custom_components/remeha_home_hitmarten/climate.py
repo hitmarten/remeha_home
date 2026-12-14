@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, timedelta
 import logging
 from typing import Any
+
+import voluptuous as vol
 
 from homeassistant.components.climate import (
     ClimateEntity,
@@ -15,9 +18,12 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, PRECISION_HALVES, UnitOfTemperature
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv, entity_platform
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .api import RemehaHomeAPI
 from .const import DOMAIN
@@ -73,6 +79,18 @@ async def async_setup_entry(
             entities.append(RemehaHomeClimateEntity(api, coordinator, climate_zone_id))
 
     async_add_entities(entities)
+
+    entity_platform.async_get_current_platform().async_register_entity_service(
+        "set_temporary_override",
+        {
+            vol.Required(ATTR_TEMPERATURE): vol.Coerce(float),
+            vol.Required("duration"): vol.All(
+                cv.time_period,
+                vol.Range(min=timedelta(minutes=1), max=timedelta(days=7)),
+            ),
+        },
+        "async_set_timed_override",
+    )
 
 
 class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
@@ -180,6 +198,49 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
     def preset_modes(self) -> list[str]:
         """Return the list of available presets."""
         return list(PRESET_INDEX_TO_PRESET_MODE.values())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | None]:
+        """Return the UTC end of the active override, if the appliance reports one."""
+        end_time = None
+        # The cloud can keep an old end time briefly after the schedule resumes.
+        if self._data["zoneMode"] == "TemporaryOverride":
+            override = self._data.get("temporaryOverride") or {}
+            end_time = dt_util.parse_datetime(override.get("endTime") or "")
+        # The API uses year 1 for an unset time.
+        if end_time is None or end_time.year == 1:
+            return {"override_end_time": None}
+        return {"override_end_time": end_time.astimezone(UTC).isoformat()}
+
+    async def async_set_timed_override(
+        self, temperature: float, duration: timedelta
+    ) -> None:
+        """Hold a temperature until an end time enforced by the appliance."""
+        # Wait for pending mode changes so validation uses a confirmed mode.
+        async with self._mode_lock:
+            if self._data.get("capabilityTemporaryOverrideEndTime") is not True:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="timed_override_unsupported",
+                )
+            if self.hvac_mode != HVACMode.AUTO:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="timed_override_requires_auto",
+                )
+            if not self.min_temp <= temperature <= self.max_temp:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="timed_override_temperature",
+                    translation_placeholders={
+                        "minimum": str(self.min_temp),
+                        "maximum": str(self.max_temp),
+                    },
+                )
+            await self.api.async_set_temporary_override(
+                self.climate_zone_id, temperature, dt_util.utcnow() + duration
+            )
+            await self.coordinator.async_request_refresh()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set new target temperature."""
