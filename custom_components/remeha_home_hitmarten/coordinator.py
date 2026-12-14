@@ -115,6 +115,20 @@ class _EnergyState:
         return state, self.pending.sensor_values()
 
 
+@dataclass
+class _ZoneActivities:
+    """Share one activity read between cooling detection and heating schedules."""
+
+    capability: bool = False
+    can_cool: bool = False
+    entries: list[dict] | None = None
+    last_attempt: float | None = None
+
+    def due(self, now: float) -> bool:
+        """Keep program changes from extending the lifetime of cached activities."""
+        return self.last_attempt is None or now - self.last_attempt >= SCHEDULE_INTERVAL_SECONDS
+
+
 class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
     """Remeha Home update coordinator."""
 
@@ -137,6 +151,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self.hot_water_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._energy: dict[str, _EnergyState] = {}
         self._schedules: dict[str, _ScheduleState] = {}
+        self._activities: dict[str, _ZoneActivities] = defaultdict(_ZoneActivities)
         self._consecutive_failures = 0
 
     async def _async_update_data(self):
@@ -185,6 +200,31 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Consumption record count is %s", len(records))
             return parse_energy(records, day)
         return EnergyReading()
+
+    async def _async_read_activities(self, zone_id: str) -> list[dict]:
+        """Reuse recent activity data when a different program is selected."""
+        state = self._activities[zone_id]
+        now = monotonic()
+        if state.due(now):
+            state.last_attempt = now
+            state.entries = None
+            try:
+                entries = await self.api.async_get_activities(zone_id)
+            except (ConfigEntryAuthFailed, ClientResponseError) as err:
+                if isinstance(err, ConfigEntryAuthFailed) or err.status == 401:
+                    state.last_attempt = None
+                raise
+            if not isinstance(entries, list) or not entries:
+                raise ValueError("Missing zone activities")
+            types = {activity["type"] for activity in entries}
+            # A missing or unrecognised type cannot rule out cooling.
+            if not types <= {"Heating", "Cooling"}:
+                raise ValueError("Incomplete activity types")
+            state.can_cool = state.capability or "Cooling" in types
+            state.entries = entries
+        if state.entries is None:
+            raise ValueError("No current zone activities")
+        return state.entries
 
     async def _async_poll_and_prepare_data(self):
         """Prepare all required data before optional reads and publishing the snapshot."""
@@ -343,12 +383,25 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         """Read the active clock program of every zone that reports one."""
         for appliance in appliances:
             for zone in appliance["climateZones"]:
-                await self._async_update_schedule(
-                    zone,
-                    zone["climateZoneId"],
-                    zone.get("activeHeatingClimateTimeProgramNumber"),
-                    self._async_read_heating_schedule,
-                )
+                zone_id = zone["climateZoneId"]
+                state = self._activities[zone_id]
+                capability = zone.get("capabilityCooling")
+                if isinstance(capability, bool):
+                    state.capability = capability
+                if state.capability:
+                    state.can_cool = True
+
+                program = zone.get("activeHeatingClimateTimeProgramNumber")
+                if program is not None:
+                    await self._async_update_schedule(
+                        zone, zone_id, program, self._async_read_heating_schedule, state
+                    )
+                elif not state.capability and state.due(monotonic()):
+                    # No heating program will fetch activities for this zone.
+                    with _optional_read("activities"):
+                        async with asyncio.timeout(SCHEDULE_TIMEOUT_SECONDS):
+                            await self._async_read_activities(zone_id)
+                zone["canCool"] = state.can_cool
             for zone in appliance["hotWaterZones"]:
                 await self._async_update_schedule(
                     zone,
@@ -359,8 +412,9 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
 
     async def _async_read_heating_schedule(self, zone: dict, program: int) -> dict:
         zone_id = zone["climateZoneId"]
+        # Learn cooling support even when the program endpoint is unavailable.
+        activities = await self._async_read_activities(zone_id)
         response = await self.api.async_get_heating_time_program(zone_id, program)
-        activities = await self.api.async_get_activities(zone_id)
         return week_schedule(response, heating_activities(activities), program)
 
     async def _async_read_hot_water_schedule(self, zone: dict, program: int) -> dict:
@@ -373,6 +427,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         zone_id: str,
         program: int | None,
         read: Callable[[dict, int], Awaitable[dict]],
+        activities: _ZoneActivities | None = None,
     ) -> None:
         """Refresh a program periodically, or at once when another one becomes active."""
         if program is None:
@@ -381,7 +436,9 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         week = None
         state = self._schedules.get(zone_id)
         if state is not None and state.program == program:
-            if attempt_time - state.last_attempt < SCHEDULE_INTERVAL_SECONDS:
+            if attempt_time - state.last_attempt < SCHEDULE_INTERVAL_SECONDS and (
+                activities is None or not activities.due(attempt_time)
+            ):
                 return
             week = state.week
 
