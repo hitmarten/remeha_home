@@ -1,0 +1,40 @@
+{
+  "tank": {
+    "hotWaterZoneId": "test-hot-water-zone",
+    "name": "Test Hot Water Zone",
+    "dhwType": "Tank",
+    "dhwZoneMode": "Scheduling",
+    "dhwStatus": "Idle",
+    "capabilityBoostMode": true,
+    "dhwTemperature": 51.0,
+    "targetSetpoint": 45.0,
+    "reducedSetpoint": 45.0,
+    "comfortSetPoint": 55.0,
+    "setPointRanges": {
+      "comfortSetpointMin": 40.0,
+      "comfortSetpointMax": 65.0,
+      "reducedSetpointMin": 10.0,
+      "reducedSetpointMax": 60.0
+    },
+    "boostModeEndTime": null
+  },
+  "combi": {
+    "hotWaterZoneId": "test-hot-water-zone",
+    "name": "Test Hot Water Zone",
+    "dhwType": "Combi",
+    "dhwZoneMode": "Scheduling",
+    "dhwStatus": "Idle",
+    "capabilityBoostMode": true,
+    "dhwTemperature": null,
+    "targetSetpoint": 60.0,
+    "reducedSetpoint": 15.0,
+    "comfortSetPoint": 60.0,
+    "setPointRanges": {
+      "comfortSetpointMin": 40.0,
+      "comfortSetpointMax": 65.0,
+      "reducedSetpointMin": 10.0,
+      "reducedSetpointMax": 60.0
+    },
+    "boostModeEndTime": null
+  }
+}

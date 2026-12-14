@@ -1,5 +1,7 @@
 """Coordinator for fetching the Remeha Home data."""
 
+import asyncio
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from json import JSONDecodeError
@@ -19,7 +21,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from .api import RemehaHomeAPI
@@ -96,6 +98,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self.device_info = {}
         self._appliance_device_ids: dict[str, str] = {}
         self.technical_info = {}
+        self.hot_water_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._energy: dict[str, _EnergyState] = {}
         self._consecutive_failures = 0
 
@@ -308,6 +311,19 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
             state = _EnergyState(previous.day, previous.reading, attempt_time, current)
 
         return state.rollover(today)
+
+    def require_hot_water_mode(self, zone_id: str, expected: str | None = None) -> None:
+        """Reject dependent writes when the last poll cannot confirm the zone mode."""
+        # Transient failures reuse the dashboard, including any optimistic mode.
+        if self.last_update_success and not self._consecutive_failures:
+            for appliance in self.data["appliances"]:
+                for zone in appliance["hotWaterZones"]:
+                    if zone["hotWaterZoneId"] == zone_id and zone.get("dhwZoneMode"):
+                        if expected is None or zone["dhwZoneMode"] == expected:
+                            return
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="hot_water_mode_unconfirmed"
+        )
 
     def get_by_id(self, item_id: str):
         """Return item with the specified item id."""

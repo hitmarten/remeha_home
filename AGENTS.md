@@ -5,7 +5,7 @@ This repository contains a Home Assistant custom integration for Remeha Home the
 ## Code and fixtures
 
 - `custom_components/remeha_home_hitmarten/api.py` handles cloud requests. `config_flow.py` handles sign-in and reauthentication in Home Assistant.
-- `coordinator.py` polls the API and prepares data for the climate, sensor, binary sensor, and switch entities in the same directory.
+- `coordinator.py` polls the API and prepares data for the climate, water heater, sensor, binary sensor, and switch entities in the same directory.
 - User-facing strings live in `custom_components/remeha_home_hitmarten/translations/`. Keep the English, French, and Dutch translation keys in sync when changing a config-flow string.
 - `documentation/api.md` describes the cloud API. Use mocked API calls and synthetic data in `tests/fixtures/` for automated verification. Keep account credentials, tokens, device identifiers, and logs from live systems out of new fixtures and commits.
 

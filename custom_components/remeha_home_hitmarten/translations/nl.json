@@ -33,9 +33,27 @@
                     }
                 }
             }
+        },
+        "water_heater": {
+            "hot_water": {
+                "state": {
+                    "schedule": "Klokprogramma",
+                    "comfort": "Comfort",
+                    "eco": "Eco"
+                }
+            }
         }
     },
     "exceptions": {
+        "boost_requires_schedule": {
+            "message": "Boost kan alleen starten in de modus Klokprogramma."
+        },
+        "hot_water_temperature_out_of_range": {
+            "message": "De temperatuur moet tussen {min_temp} en {max_temp} °C liggen."
+        },
+        "hot_water_mode_unconfirmed": {
+            "message": "De warmwatermodus kon niet worden bevestigd. Wacht op de volgende update en probeer het opnieuw."
+        },
         "timed_override_unsupported": {
             "message": "Deze klimaatzone ondersteunt geen afwijking met een eindtijd."
         },

@@ -37,9 +37,27 @@
                     }
                 }
             }
+        },
+        "water_heater": {
+            "hot_water": {
+                "state": {
+                    "schedule": "Schedule",
+                    "comfort": "Comfort",
+                    "eco": "Eco"
+                }
+            }
         }
     },
     "exceptions": {
+        "boost_requires_schedule": {
+            "message": "Boost can only start in Schedule mode."
+        },
+        "hot_water_temperature_out_of_range": {
+            "message": "The temperature must be between {min_temp} and {max_temp} °C."
+        },
+        "hot_water_mode_unconfirmed": {
+            "message": "Could not confirm the hot water mode. Wait for the next update and try again."
+        },
         "timed_override_unsupported": {
             "message": "This climate zone does not support overrides with an end time."
         },
