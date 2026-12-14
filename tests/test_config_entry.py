@@ -136,6 +136,7 @@ class ConfigEntryTest(HomeAssistantTestCase):
         hot_water_zone = devices_by_identifier[(DOMAIN, "test-hot-water-zone")]
         self.assertEqual(appliance.model, "Test Heat Pump")
         self.assertEqual(climate_zone.model, "Test Gateway")
+        self.assertEqual(climate_zone.via_device_id, appliance.id)
         self.assertEqual(hot_water_zone.via_device_id, appliance.id)
 
     async def test_seasonal_efficiency_is_unitless(self) -> None:

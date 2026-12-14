@@ -115,14 +115,21 @@ class RemehaHomeAPI:
             },
         )
 
-    async def async_set_temporary_override(self, climate_zone_id: str, setpoint: float):
-        """Set a temporary temperature override for the current schedule in a climate zone."""
+    async def async_set_temporary_override(
+        self,
+        climate_zone_id: str,
+        setpoint: float,
+        end_time: datetime.datetime | None = None,
+    ):
+        """Override the schedule until an aware end time or the next transition."""
+        payload = {"roomTemperatureSetPoint": setpoint}
+        if end_time is not None:
+            utc_end = end_time.astimezone(datetime.UTC)
+            payload["endTime"] = utc_end.strftime("%Y-%m-%dT%H:%M:%SZ")
         await self._async_api_request(
             "POST",
             f"/climate-zones/{climate_zone_id}/modes/temporary-override",
-            json={
-                "roomTemperatureSetPoint": setpoint,
-            },
+            json=payload,
         )
 
     async def async_set_off(self, climate_zone_id: str):

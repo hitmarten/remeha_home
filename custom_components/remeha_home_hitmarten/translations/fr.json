@@ -50,6 +50,34 @@
         },
         "hot_water_temperature_out_of_range": {
             "message": "La température doit être comprise entre {min_temp} et {max_temp} °C."
+        },
+        "hot_water_mode_unconfirmed": {
+            "message": "Impossible de confirmer le mode d’eau chaude. Attendez la prochaine mise à jour et réessayez."
+        },
+        "timed_override_unsupported": {
+            "message": "Cette zone de chauffage ne permet pas de définir une heure de fin pour une dérogation."
+        },
+        "timed_override_requires_auto": {
+            "message": "Passez la zone de chauffage en mode Auto avant de lancer une dérogation à durée limitée."
+        },
+        "timed_override_temperature": {
+            "message": "Choisissez une température comprise entre {minimum} °C et {maximum} °C."
+        }
+    },
+    "services": {
+        "set_temporary_override": {
+            "name": "Lancer une dérogation à durée limitée",
+            "description": "Maintient une température pendant la durée choisie, puis laisse l'appareil reprendre son programme. La zone doit être en mode Auto.",
+            "fields": {
+                "temperature": {
+                    "name": "Température",
+                    "description": "Température à maintenir, en °C."
+                },
+                "duration": {
+                    "name": "Durée",
+                    "description": "Durée de la dérogation, de 1 minute à 7 jours."
+                }
+            }
         }
     }
 }
