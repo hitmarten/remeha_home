@@ -62,6 +62,18 @@
         },
         "timed_override_temperature": {
             "message": "Choisissez une température comprise entre {minimum} °C et {maximum} °C."
+        },
+        "energy_history_invalid_device": {
+            "message": "Choisissez un appareil Remeha ou une source de chaleur chargée."
+        },
+        "energy_history_invalid_range": {
+            "message": "La date de début ne peut pas être postérieure au dernier jour complet."
+        },
+        "energy_history_range_too_large": {
+            "message": "Demandez au maximum 366 jours consécutifs à la fois."
+        },
+        "energy_history_failed": {
+            "message": "Impossible de récupérer l'historique d'énergie depuis Remeha Home."
         }
     },
     "services": {
@@ -76,6 +88,24 @@
                 "duration": {
                     "name": "Durée",
                     "description": "Durée de la dérogation, de 1 minute à 7 jours."
+                }
+            }
+        },
+        "get_energy_history": {
+            "name": "Obtenir l'historique d'énergie",
+            "description": "Récupère des estimations journalières d'énergie en lecture seule pour les jours complets (jusqu'à 366 jours). Ne modifie ni les entités ni les statistiques.",
+            "fields": {
+                "device_id": {
+                    "name": "Appareil",
+                    "description": "Un appareil Remeha ou une source de chaleur."
+                },
+                "start_date": {
+                    "name": "Date de début",
+                    "description": "Première date locale à inclure."
+                },
+                "end_date": {
+                    "name": "Date de fin",
+                    "description": "Dernière date locale à inclure. Les dates postérieures au dernier jour complet y sont ramenées."
                 }
             }
         }

@@ -2,18 +2,41 @@
 
 from __future__ import annotations
 
+from json import JSONDecodeError
+import logging
 import re
+
+from aiohttp import ClientError, ClientResponseError, ContentTypeError
+import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_entry_oauth2_flow
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    HomeAssistantError,
+    ServiceValidationError,
+)
+from homeassistant.helpers import (
+    config_entry_oauth2_flow,
+    config_validation as cv,
+    device_registry,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 
-from .api import RemehaHomeOAuth2Implementation, RemehaHomeAPI
+from .api import RemehaHomeAPI, RemehaHomeOAuth2Implementation
 from .config_flow import RemehaHomeLoginFlowHandler
-from .const import DEFAULT_ENTRY_TITLE, DOMAIN
+from .const import (
+    DEFAULT_ENTRY_TITLE,
+    DOMAIN,
+    MAX_ENERGY_HISTORY_DAYS,
+    SERVICE_GET_ENERGY_HISTORY,
+)
 from .coordinator import RemehaHomeUpdateCoordinator
+from .energy import ProducerIdResolver, build_energy_history
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -23,7 +46,126 @@ PLATFORMS: list[Platform] = [
     Platform.WATER_HEATER,
 ]
 
+PRODUCER_STORAGE_VERSION = 1
 _EMAIL_TITLE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+ENERGY_HISTORY_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): cv.string,
+        vol.Required("start_date"): cv.date,
+        vol.Optional("end_date"): cv.date,
+    }
+)
+
+
+def _producer_storage_key(entry: ConfigEntry) -> str:
+    """Return the per-entry storage key for resolved producer IDs."""
+    return f"{DOMAIN}_producer_ids_{entry.entry_id}"
+
+
+def _resolve_history_target(
+    hass: HomeAssistant, device_id: str
+) -> tuple[ConfigEntry, RemehaHomeAPI, RemehaHomeUpdateCoordinator, str]:
+    """Locate the loaded entry and appliance ID for an appliance or heat-source device."""
+    device = device_registry.async_get(hass).async_get(device_id)
+    if device is None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="energy_history_invalid_device"
+        )
+    entries = hass.data.get(DOMAIN, {})
+    for entry_id in device.config_entries:
+        if entry_id not in entries:
+            continue
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is None:
+            continue
+        bundle = entries[entry_id]
+        coordinator: RemehaHomeUpdateCoordinator = bundle["coordinator"]
+        for identifier_domain, item_id in device.identifiers:
+            if identifier_domain != DOMAIN:
+                continue
+            appliance_id = coordinator.appliance_id_for_item(item_id)
+            if appliance_id is not None:
+                return entry, bundle["api"], coordinator, appliance_id
+    raise ServiceValidationError(
+        translation_domain=DOMAIN, translation_key="energy_history_invalid_device"
+    )
+
+
+def _async_register_services(hass: HomeAssistant) -> None:
+    """Register domain-level read-only actions once."""
+    if hass.services.has_service(DOMAIN, SERVICE_GET_ENERGY_HISTORY):
+        return
+
+    async def _async_get_energy_history(call: ServiceCall) -> dict:
+        device_id = call.data["device_id"]
+        start_date = call.data["start_date"]
+        entry, api, coordinator, appliance_id = _resolve_history_target(hass, device_id)
+        last_completed = coordinator.latest_completed_day()
+        requested_end = call.data.get("end_date", last_completed)
+        end_date = min(requested_end, last_completed)
+
+        if start_date > end_date:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="energy_history_invalid_range"
+            )
+        if (end_date - start_date).days + 1 > MAX_ENERGY_HISTORY_DAYS:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="energy_history_range_too_large",
+            )
+
+        try:
+            response = await api.async_get_daily_consumption_range(
+                appliance_id, start_date, end_date
+            )
+            records = response["data"]
+            appliance = coordinator.get_by_id(appliance_id) or {}
+            return build_energy_history(
+                records,
+                appliance_id,
+                start_date,
+                end_date,
+                requested_end_date=requested_end,
+                device_id=device_id,
+                calorific_value=appliance.get("gasCalorificValue"),
+                resolver=coordinator.producer_ids,
+                appliance_type=appliance.get("applianceType"),
+            )
+        except ConfigEntryAuthFailed:
+            entry.async_start_reauth(hass)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="energy_history_failed"
+            ) from None
+        except ClientResponseError as err:
+            if err.status == 401:
+                entry.async_start_reauth(hass)
+            _LOGGER.warning("Energy history request returned HTTP %s", err.status)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="energy_history_failed"
+            ) from None
+        except (
+            ClientError,
+            ContentTypeError,
+            JSONDecodeError,
+            KeyError,
+            TimeoutError,
+            TypeError,
+            UnicodeDecodeError,
+            ValueError,
+        ):
+            _LOGGER.warning("Energy history request failed")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="energy_history_failed"
+            ) from None
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_ENERGY_HISTORY,
+        _async_get_energy_history,
+        schema=ENERGY_HISTORY_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
@@ -34,6 +176,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         hass,
         RemehaHomeOAuth2Implementation(async_get_clientsession(hass)),
     )
+    _async_register_services(hass)
 
     return True
 
@@ -65,6 +208,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     api = RemehaHomeAPI(oauth_session)
     coordinator = RemehaHomeUpdateCoordinator(hass, api, entry)
 
+    producer_store = Store(hass, PRODUCER_STORAGE_VERSION, _producer_storage_key(entry))
+    saved_ids = await producer_store.async_load()
+    coordinator.producer_ids = ProducerIdResolver(saved_ids)
+
+    async def _async_save_producer_ids(assignments: dict) -> None:
+        try:
+            await producer_store.async_save(assignments)
+        except Exception:
+            _LOGGER.warning("Could not save heat source IDs")
+
+    coordinator.on_producer_ids_changed = _async_save_producer_ids
+
     await coordinator.async_config_entry_first_refresh()
 
     hass.data[DOMAIN][entry.entry_id] = {
@@ -83,3 +238,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[DOMAIN].pop(entry.entry_id)
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove persisted heat-source IDs when deleting the config entry."""
+    await Store(hass, PRODUCER_STORAGE_VERSION, _producer_storage_key(entry)).async_remove()

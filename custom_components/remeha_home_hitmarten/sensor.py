@@ -23,6 +23,8 @@ from .const import (
     DOMAIN,
     HOT_WATER_ZONE_CLOCK_PROGRAM,
     HOT_WATER_ZONE_SENSOR_TYPES,
+    NATURAL_GAS_VOLUME_SENSOR_TYPES,
+    PRODUCER_SENSOR_TYPES,
 )
 from .coordinator import RemehaHomeUpdateCoordinator
 
@@ -69,6 +71,26 @@ async def async_setup_entry(
                 )
 
     async_add_entities(entities)
+
+    added_source_keys: set[tuple[str, str]] = set()
+
+    def _add_producer_entities() -> None:
+        new_entities = []
+        for source_id, meta in coordinator.producers.items():
+            descriptions = list(PRODUCER_SENSOR_TYPES.get(meta["energy_type"], ()))
+            if meta["energy_type"] == "NaturalGas" and meta["has_gas_volume"]:
+                descriptions.extend(NATURAL_GAS_VOLUME_SENSOR_TYPES)
+            for description in descriptions:
+                key = (source_id, description.key)
+                if key in added_source_keys:
+                    continue
+                added_source_keys.add(key)
+                new_entities.append(RemehaHomeSensor(coordinator, source_id, description))
+        if new_entities:
+            async_add_entities(new_entities)
+
+    _add_producer_entities()
+    entry.async_on_unload(coordinator.async_add_listener(_add_producer_entities))
 
 
 class RemehaHomeSensor(CoordinatorEntity, SensorEntity):

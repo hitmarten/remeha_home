@@ -272,6 +272,7 @@ Request:
 ## GET `/appliances/{appliance_id}/energyconsumption/daily`
 Get the daily energy consumption of the appliance.
 This request requires two query parameters, `startDate` and `endDate`, which should contain an ISO-8601 timestamp, e.g. `2023-01-03 00:00:00.000Z`.
+Daily records may also include `isDataReported` and `producerPerformanceStatistics.producers`, where each producer carries `instanceWithinDevice`, `producerType`, `energyType`, `isDataReported`, per-use `energyConsumption*` and `energyProduction*` values in kWh, and `seasonalEfficiency`. On hybrid systems, separate producers may share the same `instanceWithinDevice`. The dashboard's `gasCalorificValue` (in kWh/m³) converts gas consumption in kWh to m³.
 
 Response:
 ```json

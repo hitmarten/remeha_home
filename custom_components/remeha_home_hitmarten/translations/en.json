@@ -66,6 +66,18 @@
         },
         "timed_override_temperature": {
             "message": "Choose a temperature between {minimum} °C and {maximum} °C."
+        },
+        "energy_history_invalid_device": {
+            "message": "Choose a loaded Remeha appliance or heat-source device."
+        },
+        "energy_history_invalid_range": {
+            "message": "The start date must not be after the last completed day."
+        },
+        "energy_history_range_too_large": {
+            "message": "Request at most 366 inclusive days at a time."
+        },
+        "energy_history_failed": {
+            "message": "Could not retrieve energy history from Remeha Home."
         }
     },
     "services": {
@@ -80,6 +92,24 @@
                 "duration": {
                     "name": "Duration",
                     "description": "Length of the override, from 1 minute to 7 days."
+                }
+            }
+        },
+        "get_energy_history": {
+            "name": "Get energy history",
+            "description": "Retrieve read-only daily energy estimates for completed calendar days (up to 366 days). Does not modify entities or recorder statistics.",
+            "fields": {
+                "device_id": {
+                    "name": "Device",
+                    "description": "A Remeha appliance or heat-source device."
+                },
+                "start_date": {
+                    "name": "Start date",
+                    "description": "First local calendar date to include."
+                },
+                "end_date": {
+                    "name": "End date",
+                    "description": "Last local calendar date to include. Dates after the latest completed day are shortened to it."
                 }
             }
         }
