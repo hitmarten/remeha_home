@@ -123,15 +123,28 @@ def _curve_limits(data: dict | None, param: _CurveParam) -> tuple[float, float, 
     return minimum, maximum, step
 
 
-def _zone_temp_limits(zone: dict | None) -> tuple[float, float] | None:
-    """Return validated (min, max) room setpoint limits from the dashboard."""
-    if not isinstance(zone, dict):
+def _activity_limits(
+    activity: dict | None, zone: dict | None
+) -> tuple[float, float, float] | None:
+    """Return (min, max, step) for an activity, falling back to the zone limits.
+
+    Remeha reports `setPointMin`, `setPointMax` and `increment` per activity. A
+    limit the activity leaves out comes from the zone, and the step defaults to 0.5.
+    """
+    if not isinstance(activity, dict):
         return None
-    minimum = _valid_number(zone.get("setPointMin"))
-    maximum = _valid_number(zone.get("setPointMax"))
+    zone = zone if isinstance(zone, dict) else {}
+    limits = []
+    for key in ("setPointMin", "setPointMax"):
+        value = _valid_number(activity.get(key))
+        limits.append(value if value is not None else _valid_number(zone.get(key)))
+    minimum, maximum = limits
     if minimum is None or maximum is None or minimum > maximum:
         return None
-    return minimum, maximum
+    step = _valid_number(activity.get("increment"))
+    if step is None or step <= 0:
+        step = PRECISION_HALVES
+    return minimum, maximum, step
 
 
 def _valid_heating_activities(entries: list[dict] | None) -> list[dict] | None:
@@ -177,14 +190,14 @@ async def async_setup_entry(
                             RemehaHomeHeatingCurveNumber(api, coordinator, zone_id, param)
                         )
 
-                if _zone_temp_limits(zone) is None:
-                    continue
                 heating = _valid_heating_activities(coordinator.get_activities(zone_id))
                 if heating is None:
                     continue
                 for activity in heating:
                     name = activity.get("name")
                     if not isinstance(name, str) or not name.strip():
+                        continue
+                    if _activity_limits(activity, zone) is None:
                         continue
                     number = activity["activityNumber"]
                     ident = (zone_id, f"activity_{number}_temperature")
@@ -303,7 +316,6 @@ class RemehaHomeActivityNumber(CoordinatorEntity, NumberEntity):
     _attr_entity_category = EntityCategory.CONFIG
     _attr_device_class = NumberDeviceClass.TEMPERATURE
     _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
-    _attr_native_step = PRECISION_HALVES
     _attr_mode = NumberMode.BOX
 
     def __init__(
@@ -335,42 +347,51 @@ class RemehaHomeActivityNumber(CoordinatorEntity, NumberEntity):
             return None
         return heating
 
+    def _activity(self, heating: list[dict] | None) -> dict | None:
+        """Return this activity from a validated list of heating activities."""
+        if heating is None:
+            return None
+        return next(
+            (item for item in heating if item["activityNumber"] == self.activity_number),
+            None,
+        )
+
     @property
-    def _limits(self) -> tuple[float, float] | None:
-        return _zone_temp_limits(self.coordinator.get_by_id(self.climate_zone_id))
+    def _limits(self) -> tuple[float, float, float] | None:
+        """Return this activity's limits and step, falling back to the zone's limits."""
+        return _activity_limits(
+            self._activity(self._heating_activities()),
+            self.coordinator.get_by_id(self.climate_zone_id),
+        )
 
     @property
     def available(self) -> bool:
-        """Require complete heating activities and zone temperature limits."""
-        return (
-            super().available
-            and self._limits is not None
-            and self._heating_activities() is not None
-        )
+        """Require complete heating activities and valid limits for this activity."""
+        return super().available and self._limits is not None
 
     @property
     def native_value(self) -> float | None:
         """Return this heating activity's current temperature."""
-        heating = self._heating_activities()
-        if heating is None:
-            return None
-        match = next(
-            (item for item in heating if item["activityNumber"] == self.activity_number),
-            None,
-        )
-        return _valid_number(match.get("temperature")) if match is not None else None
+        activity = self._activity(self._heating_activities())
+        return _valid_number(activity.get("temperature")) if activity is not None else None
 
     @property
     def native_min_value(self) -> float:
-        """Return the zone's minimum temperature while available."""
+        """Return the activity's minimum temperature, with a placeholder while unavailable."""
         limits = self._limits
         return 5.0 if limits is None else limits[0]
 
     @property
     def native_max_value(self) -> float:
-        """Return the zone's maximum temperature while available."""
+        """Return the activity's maximum temperature, with a placeholder while unavailable."""
         limits = self._limits
         return 30.0 if limits is None else limits[1]
+
+    @property
+    def native_step(self) -> float:
+        """Return the activity's temperature step, 0.5 unless Remeha reports another."""
+        limits = self._limits
+        return PRECISION_HALVES if limits is None else limits[2]
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -386,12 +407,12 @@ class RemehaHomeActivityNumber(CoordinatorEntity, NumberEntity):
                 raise HomeAssistantError(
                     translation_domain=DOMAIN, translation_key="activities_unavailable"
                 )
-            minimum, maximum = limits
+            minimum, maximum, step = limits
             validated = _validate_value(
                 value,
                 minimum,
                 maximum,
-                PRECISION_HALVES,
+                step,
                 "activity_temperature_out_of_range",
                 {"min_temp": str(minimum), "max_temp": str(maximum)},
             )

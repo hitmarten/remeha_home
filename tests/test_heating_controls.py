@@ -405,6 +405,77 @@ class ActivityTemperaturesTest(HeatingControlsTestCase):
             ],
         )
 
+    def _activities_with_limits(self) -> list[dict]:
+        """Return synthetic activities where only Home reports its own limits."""
+        return [
+            {
+                "activityNumber": 1,
+                "type": "Cooling",
+                "name": "Home",
+                "temperature": 26.0,
+                "setPointMin": 20.0,
+                "setPointMax": 30.0,
+                "increment": 0.5,
+            },
+            {
+                "activityNumber": 1,
+                "type": "Heating",
+                "name": "Home",
+                "temperature": 20.0,
+                "setPointMin": 12.0,
+                "setPointMax": 24.0,
+                "increment": 0.1,
+            },
+            {"activityNumber": 2, "type": "Heating", "name": "Sleep", "temperature": 17.0},
+        ]
+
+    def _limit_attributes(self, entity_id: str) -> tuple[float, float, float]:
+        attributes = self.hass.states.get(entity_id).attributes
+        return attributes["min"], attributes["max"], attributes["step"]
+
+    async def test_per_activity_limits_and_step(self) -> None:
+        """Use each activity's own limits and step, falling back to the zone's limits."""
+        self.api.async_get_activities.return_value = self._activities_with_limits()
+        await self._setup()
+        home_id = self._entity_id("number", "activity_1_temperature")
+        sleep_id = self._entity_id("number", "activity_2_temperature")
+        self.assertEqual(self._limit_attributes(home_id), (12.0, 24.0, 0.1))
+        self.assertEqual(self._limit_attributes(sleep_id), (5.0, 30.0, 0.5))
+
+        # Inside the zone's limits but outside the activity's own.
+        with self.assertRaises(ServiceValidationError) as err:
+            await self._number_entity(home_id).async_set_native_value(25.0)
+        self.assertEqual(err.exception.translation_key, "activity_temperature_out_of_range")
+
+        # The activity's finer step is accepted; the fallback step still applies elsewhere.
+        await self._set_number(home_id, 20.3)
+        self.assertEqual(
+            self.api.async_set_heating_activities.await_args.args[1],
+            [
+                {"activityNumber": 1, "temperature": 20.3},
+                {"activityNumber": 2, "temperature": 17.0},
+            ],
+        )
+        with self.assertRaises(ServiceValidationError) as err:
+            await self._number_entity(sleep_id).async_set_native_value(17.3)
+        self.assertEqual(err.exception.translation_key, "value_not_multiple_of_step")
+        self.assertEqual(self.api.async_set_heating_activities.await_count, 1)
+
+        # A confirmed write keeps the activity's limits.
+        self.assertEqual(self.hass.states.get(home_id).state, "20.3")
+        self.assertEqual(self._limit_attributes(home_id), (12.0, 24.0, 0.1))
+
+    async def test_activity_limits_without_zone_limits(self) -> None:
+        """An activity with its own limits needs no zone limits; one without is omitted."""
+        zone = self.dashboard["appliances"][0]["climateZones"][0]
+        del zone["setPointMin"], zone["setPointMax"]
+        self.api.async_get_activities.return_value = self._activities_with_limits()
+        await self._setup()
+        home_id = self._entity_id("number", "activity_1_temperature")
+        self.assertIsNotNone(home_id)
+        self.assertEqual(self._limit_attributes(home_id), (12.0, 24.0, 0.1))
+        self.assertIsNone(self._entity_id("number", "activity_2_temperature"))
+
     async def test_gating_on_limits_and_complete_activities(self) -> None:
         """Omit invalid/incomplete/cooling-only entries; reject NaN and off-step writes."""
         # Incomplete temperatures on setup omit activity numbers entirely.

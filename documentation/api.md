@@ -204,12 +204,20 @@ Response:
 ```
 
 ## GET `/climate-zones/{climate_zone_id}/activities`
-Get the names and temperatures of a zone's activities. `Cooling` and `Heating` activities use the same numbers, so match on `type` too.
+Get the names, temperatures and limits of a zone's activities. `Cooling` and `Heating` activities use the same numbers, so match on `type` too. Each activity can report its own `setPointMin`, `setPointMax` and `increment`, which can be narrower than the zone's limits.
 
 Response:
 ```json
 [
-  { "activityNumber": 1, "type": "Heating", "name": "Home", "temperature": 20.0 }
+  {
+    "activityNumber": 1,
+    "type": "Heating",
+    "name": "Home",
+    "temperature": 20.0,
+    "setPointMin": 5.0,
+    "setPointMax": 30.0,
+    "increment": 0.5
+  }
 ]
 ```
 
