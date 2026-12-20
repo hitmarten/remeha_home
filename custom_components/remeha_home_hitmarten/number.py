@@ -1,0 +1,360 @@
+"""Platform for Remeha Home configuration number controls."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import isfinite
+
+from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory, PRECISION_HALVES, UnitOfTemperature
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from .api import RemehaHomeAPI
+from .const import DOMAIN
+from .coordinator import RemehaHomeUpdateCoordinator
+
+
+def _valid_number(value) -> float | None:
+    """Return a finite float, rejecting booleans and non-numeric values."""
+    if isinstance(value, int | float) and not isinstance(value, bool) and isfinite(value):
+        return float(value)
+    return None
+
+
+@dataclass(frozen=True)
+class _CurveParam:
+    """Map one heating-curve control to its Remeha API fields."""
+
+    key: str
+    name: str
+    value_key: str
+    min_key: str
+    max_key: str
+    step_key: str
+    unit: str | None = None
+    device_class: NumberDeviceClass | None = None
+    icon: str | None = None
+
+
+_CURVE_PARAMS = (
+    _CurveParam(
+        key="heating_curve_slope",
+        name="Heating Curve Slope",
+        value_key="slope",
+        min_key="minimumSlope",
+        max_key="maximumSlope",
+        step_key="incrementSlope",
+        icon="mdi:chart-line",
+    ),
+    _CurveParam(
+        key="heating_curve_base_setpoint",
+        name="Heating Curve Base Setpoint",
+        value_key="baseSetpoint",
+        min_key="minimumBaseSetpoint",
+        max_key="maximumBaseSetpoint",
+        step_key="incrementBaseSetpoint",
+        unit=UnitOfTemperature.CELSIUS,
+        device_class=NumberDeviceClass.TEMPERATURE,
+    ),
+)
+
+
+def _curve_limits(data: dict | None, param: _CurveParam) -> tuple[float, float, float] | None:
+    """Return validated (min, max, step) when all limits and both values exist."""
+    if not isinstance(data, dict):
+        return None
+    if _valid_number(data.get("slope")) is None or _valid_number(data.get("baseSetpoint")) is None:
+        return None
+    minimum = _valid_number(data.get(param.min_key))
+    maximum = _valid_number(data.get(param.max_key))
+    step = _valid_number(data.get(param.step_key))
+    if minimum is None or maximum is None or step is None:
+        return None
+    if minimum > maximum or step <= 0:
+        return None
+    return minimum, maximum, step
+
+
+def _zone_temp_limits(zone: dict | None) -> tuple[float, float] | None:
+    """Return validated (min, max) room setpoint limits from the dashboard."""
+    if not isinstance(zone, dict):
+        return None
+    minimum = _valid_number(zone.get("setPointMin"))
+    maximum = _valid_number(zone.get("setPointMax"))
+    if minimum is None or maximum is None or minimum > maximum:
+        return None
+    return minimum, maximum
+
+
+async def async_setup_entry(
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+) -> None:
+    """Set up Remeha Home heating-curve and activity temperature numbers."""
+    api: RemehaHomeAPI = hass.data[DOMAIN][entry.entry_id]["api"]
+    coordinator: RemehaHomeUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    added: set[tuple[str, str]] = set()
+
+    @callback
+    def _add_supported_entities() -> None:
+        entities: list[NumberEntity] = []
+        for appliance in (coordinator.data or {}).get("appliances", []):
+            for zone in appliance["climateZones"]:
+                zone_id = zone["climateZoneId"]
+                curve = coordinator.get_heating_curve(zone_id)
+                for param in _CURVE_PARAMS:
+                    ident = (zone_id, param.key)
+                    if ident not in added and _curve_limits(curve, param) is not None:
+                        added.add(ident)
+                        entities.append(
+                            RemehaHomeHeatingCurveNumber(api, coordinator, zone_id, param)
+                        )
+
+                if _zone_temp_limits(zone) is None:
+                    continue
+                activities = coordinator.get_activities(zone_id) or []
+                for activity in activities:
+                    if activity.get("type") != "Heating":
+                        continue
+                    number = activity.get("activityNumber")
+                    name = activity.get("name")
+                    if (
+                        isinstance(number, bool)
+                        or not isinstance(number, int)
+                        or not isinstance(name, str)
+                        or not name.strip()
+                    ):
+                        continue
+                    ident = (zone_id, f"activity_{number}_temperature")
+                    if ident not in added:
+                        added.add(ident)
+                        entities.append(
+                            RemehaHomeActivityNumber(
+                                api, coordinator, zone_id, number, name.strip()
+                            )
+                        )
+        if entities:
+            async_add_entities(entities)
+
+    _add_supported_entities()
+    entry.async_on_unload(coordinator.async_add_listener(_add_supported_entities))
+
+
+class RemehaHomeHeatingCurveNumber(CoordinatorEntity, NumberEntity):
+    """One heating-curve parameter, writing slope and base setpoint together."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_mode = NumberMode.BOX
+
+    def __init__(
+        self,
+        api: RemehaHomeAPI,
+        coordinator: RemehaHomeUpdateCoordinator,
+        climate_zone_id: str,
+        param: _CurveParam,
+    ) -> None:
+        """Create a heating-curve number entity."""
+        super().__init__(coordinator)
+        self.api = api
+        self.climate_zone_id = climate_zone_id
+        self._param = param
+        self._attr_unique_id = f"{DOMAIN}_{climate_zone_id}_{param.key}"
+        self._attr_name = param.name
+        self._attr_native_unit_of_measurement = param.unit
+        self._attr_device_class = param.device_class
+        self._attr_icon = param.icon
+
+    @property
+    def _curve(self) -> dict | None:
+        return self.coordinator.get_heating_curve(self.climate_zone_id)
+
+    @property
+    def available(self) -> bool:
+        """Require both values and valid limits so writes never guess parameters."""
+        return super().available and _curve_limits(self._curve, self._param) is not None
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the current heating-curve parameter value."""
+        return _valid_number((self._curve or {}).get(self._param.value_key))
+
+    @property
+    def native_min_value(self) -> float:
+        """Return the reported minimum, with a placeholder only while unavailable."""
+        limits = _curve_limits(self._curve, self._param)
+        return 0.0 if limits is None else limits[0]
+
+    @property
+    def native_max_value(self) -> float:
+        """Return the reported maximum, with a placeholder only while unavailable."""
+        limits = _curve_limits(self._curve, self._param)
+        return 100.0 if limits is None else limits[1]
+
+    @property
+    def native_step(self) -> float:
+        """Return the reported step, with a placeholder only while unavailable."""
+        limits = _curve_limits(self._curve, self._param)
+        return 0.1 if limits is None else limits[2]
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Link to the climate zone device."""
+        return self.coordinator.get_device_info(self.climate_zone_id)
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Serialize writes per zone and keep the confirmed pair in cache."""
+        async with self.coordinator.heating_curve_locks[self.climate_zone_id]:
+            data = self._curve
+            limits = _curve_limits(data, self._param)
+            if not super().available or limits is None:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="heating_curve_unavailable"
+                )
+            rounded = round(float(value), 2)
+            minimum, maximum, _ = limits
+            if rounded < minimum or rounded > maximum:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="heating_curve_out_of_range",
+                    translation_placeholders={
+                        "min_value": str(minimum),
+                        "max_value": str(maximum),
+                    },
+                )
+            slope = _valid_number(data["slope"])
+            base = _valid_number(data["baseSetpoint"])
+            if self._param.value_key == "slope":
+                slope = rounded
+            else:
+                base = rounded
+            await self.api.async_set_heating_curve(self.climate_zone_id, slope, base)
+            self.coordinator.record_heating_curve_write(self.climate_zone_id, slope, base)
+
+
+class RemehaHomeActivityNumber(CoordinatorEntity, NumberEntity):
+    """One heating activity temperature, writing all heating activities together."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_device_class = NumberDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_native_step = PRECISION_HALVES
+    _attr_mode = NumberMode.BOX
+
+    def __init__(
+        self,
+        api: RemehaHomeAPI,
+        coordinator: RemehaHomeUpdateCoordinator,
+        climate_zone_id: str,
+        activity_number: int,
+        activity_name: str,
+    ) -> None:
+        """Create a heating activity temperature number entity."""
+        super().__init__(coordinator)
+        self.api = api
+        self.climate_zone_id = climate_zone_id
+        self.activity_number = activity_number
+        self._attr_unique_id = (
+            f"{DOMAIN}_{climate_zone_id}_activity_{activity_number}_temperature"
+        )
+        self._attr_name = f"{activity_name} Temperature"
+
+    def _heating_activities(self) -> list[dict] | None:
+        """Return all Heating activities only when every entry has a valid temperature."""
+        entries = self.coordinator.get_activities(self.climate_zone_id)
+        if not entries:
+            return None
+        heating = [item for item in entries if item.get("type") == "Heating"]
+        if not heating:
+            return None
+        if not any(item.get("activityNumber") == self.activity_number for item in heating):
+            return None
+        if not all(
+            isinstance(item.get("activityNumber"), int)
+            and not isinstance(item.get("activityNumber"), bool)
+            and _valid_number(item.get("temperature")) is not None
+            for item in heating
+        ):
+            return None
+        return heating
+
+    @property
+    def _limits(self) -> tuple[float, float] | None:
+        return _zone_temp_limits(self.coordinator.get_by_id(self.climate_zone_id))
+
+    @property
+    def available(self) -> bool:
+        """Require complete heating activities and zone temperature limits."""
+        return (
+            super().available
+            and self._limits is not None
+            and self._heating_activities() is not None
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        """Return this heating activity's current temperature."""
+        heating = self._heating_activities()
+        if heating is None:
+            return None
+        match = next(
+            (item for item in heating if item["activityNumber"] == self.activity_number),
+            None,
+        )
+        return _valid_number(match.get("temperature")) if match is not None else None
+
+    @property
+    def native_min_value(self) -> float:
+        """Return the zone's minimum temperature while available."""
+        limits = self._limits
+        return 5.0 if limits is None else limits[0]
+
+    @property
+    def native_max_value(self) -> float:
+        """Return the zone's maximum temperature while available."""
+        limits = self._limits
+        return 30.0 if limits is None else limits[1]
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Link to the climate zone device."""
+        return self.coordinator.get_device_info(self.climate_zone_id)
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Serialize writes per zone and keep written heating temperatures in cache."""
+        async with self.coordinator.activity_locks[self.climate_zone_id]:
+            limits = self._limits
+            heating = self._heating_activities()
+            if not super().available or limits is None or heating is None:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="activities_unavailable"
+                )
+            minimum, maximum = limits
+            rounded = round(float(value), 1)
+            if rounded < minimum or rounded > maximum:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="activity_temperature_out_of_range",
+                    translation_placeholders={
+                        "min_temp": str(minimum),
+                        "max_temp": str(maximum),
+                    },
+                )
+            payload = [
+                {
+                    "activityNumber": item["activityNumber"],
+                    "temperature": (
+                        rounded
+                        if item["activityNumber"] == self.activity_number
+                        else _valid_number(item["temperature"])
+                    ),
+                }
+                for item in heating
+            ]
+            await self.api.async_set_heating_activities(self.climate_zone_id, payload)
+            self.coordinator.record_heating_activities_write(self.climate_zone_id, payload)

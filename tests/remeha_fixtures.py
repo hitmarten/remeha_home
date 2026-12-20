@@ -85,6 +85,7 @@ def mock_remeha_api():
     api.async_get_heating_time_program.return_value = schedules["heating"]
     api.async_get_activities.return_value = schedules["activities"]
     api.async_get_hot_water_time_program.return_value = schedules["hot_water"]
+    api.async_get_heating_curve.side_effect = cloud_response_error(404)
     return api
 
 

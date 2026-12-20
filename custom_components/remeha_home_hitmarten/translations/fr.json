@@ -77,6 +77,21 @@
         },
         "energy_history_failed": {
             "message": "Impossible de récupérer l'historique d'énergie depuis Remeha Home."
+        },
+        "heating_curve_unavailable": {
+            "message": "La courbe de chauffe ne peut pas être modifiée car Remeha n'a pas fourni ses valeurs ni ses limites."
+        },
+        "heating_curve_out_of_range": {
+            "message": "Choisissez une valeur de courbe de chauffe comprise entre {min_value} et {max_value}."
+        },
+        "activities_unavailable": {
+            "message": "Les températures des activités ne peuvent pas être modifiées car Remeha n'a pas fourni toutes les valeurs ni les limites."
+        },
+        "activity_temperature_out_of_range": {
+            "message": "Choisissez une température comprise entre {min_temp} °C et {max_temp} °C."
+        },
+        "preheat_unavailable": {
+            "message": "Le préchauffage ne peut pas être modifié car Remeha n'a pas fourni le réglage de chaque zone."
         }
     },
     "services": {

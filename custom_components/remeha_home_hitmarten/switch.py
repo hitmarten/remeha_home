@@ -11,8 +11,9 @@ from homeassistant.components.switch import (
     SwitchEntityDescription,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -33,6 +34,7 @@ async def async_setup_entry(
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
 
     entities = []
+    added_preheat: set[str] = set()
     for appliance in coordinator.data["appliances"]:
         for climate_zone in appliance["climateZones"]:
             climate_zone_id = climate_zone["climateZoneId"]
@@ -50,6 +52,31 @@ async def async_setup_entry(
                 )
 
     async_add_entities(entities)
+
+    @callback
+    def _add_preheat_switches() -> None:
+        new_switches = []
+        for appliance in (coordinator.data or {}).get("appliances", []):
+            if not appliance.get("capabilityPreHeat"):
+                continue
+            appliance_id = appliance["applianceId"]
+            for climate_zone in appliance["climateZones"]:
+                zone_id = climate_zone["climateZoneId"]
+                preheat = climate_zone.get("preHeat")
+                if (
+                    zone_id not in added_preheat
+                    and isinstance(preheat, dict)
+                    and isinstance(preheat.get("enabled"), bool)
+                ):
+                    added_preheat.add(zone_id)
+                    new_switches.append(
+                        RemehaHomePreheatSwitch(api, coordinator, appliance_id, zone_id)
+                    )
+        if new_switches:
+            async_add_entities(new_switches)
+
+    _add_preheat_switches()
+    entry.async_on_unload(coordinator.async_add_listener(_add_preheat_switches))
 
 
 class RemehaHomeSwitch(CoordinatorEntity, SwitchEntity):
@@ -187,3 +214,98 @@ class RemehaHomeBoostSwitch(RemehaHomeSwitch):
                 return
             await self.api.async_set_hot_water_mode(self.zone_id, "schedule")
             await self.coordinator.async_refresh()
+
+
+class RemehaHomePreheatSwitch(RemehaHomeSwitch):
+    """Enable or disable preheat while keeping sibling zone states intact."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(
+        self,
+        api: RemehaHomeAPI,
+        coordinator: RemehaHomeUpdateCoordinator,
+        appliance_id: str,
+        climate_zone_id: str,
+    ) -> None:
+        """Create a preheat switch entity for one climate zone."""
+        super().__init__(
+            api,
+            coordinator,
+            climate_zone_id,
+            SwitchEntityDescription(
+                key="preheat",
+                name="Preheat",
+                device_class=SwitchDeviceClass.SWITCH,
+            ),
+        )
+        self.appliance_id = appliance_id
+
+    @property
+    def _preheat(self) -> dict | None:
+        data = self._data or {}
+        preheat = data.get("preHeat")
+        return preheat if isinstance(preheat, dict) else None
+
+    @property
+    def available(self) -> bool:
+        """Require a confirmed boolean preheat state for this zone."""
+        return (
+            super().available
+            and self.coordinator.get_preheat_value(self.zone_id) is not None
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether preheat is enabled for this zone."""
+        return self.coordinator.get_preheat_value(self.zone_id)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, bool] | None:
+        """Expose whether preheat is currently active when reported."""
+        active = (self._preheat or {}).get("active")
+        return {"active": active} if isinstance(active, bool) else None
+
+    async def _async_set_enabled(self, enabled: bool) -> None:
+        """Serialize appliance-wide preheat writes and retain confirmed values."""
+        async with self.coordinator.preheat_locks[self.appliance_id]:
+            appliance = next(
+                (
+                    item
+                    for item in (self.coordinator.data or {}).get("appliances", [])
+                    if item["applianceId"] == self.appliance_id
+                ),
+                None,
+            )
+            if (
+                not super().available
+                or appliance is None
+                or not appliance.get("capabilityPreHeat")
+            ):
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="preheat_unavailable"
+                )
+            payload: dict[str, bool] = {}
+            for zone in appliance["climateZones"]:
+                zone_id = zone["climateZoneId"]
+                current = self.coordinator.get_preheat_value(zone_id)
+                if current is None:
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN, translation_key="preheat_unavailable"
+                    )
+                payload[zone_id] = current
+            if self.zone_id not in payload:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="preheat_unavailable"
+                )
+            payload[self.zone_id] = enabled
+            await self.api.async_set_pre_heat(self.appliance_id, payload)
+            self.coordinator.record_preheat_write(self.zone_id, enabled)
+
+    async def async_turn_on(self, **kwargs) -> None:
+        """Turn preheat on for this climate zone."""
+        await self._async_set_enabled(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        """Turn preheat off for this climate zone."""
+        await self._async_set_enabled(False)

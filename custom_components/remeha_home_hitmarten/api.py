@@ -160,6 +160,45 @@ class RemehaHomeAPI:
         """Get the names and temperatures of a climate zone's activities."""
         return await self._async_get_json(f"/climate-zones/{climate_zone_id}/activities")
 
+    async def async_set_heating_activities(
+        self, climate_zone_id: str, activities: list[dict]
+    ) -> None:
+        """Write all heating activity temperatures for a climate zone."""
+        await self._async_api_request(
+            "PUT",
+            f"/climate-zones/{climate_zone_id}/activities/heating",
+            json=activities,
+        )
+
+    async def async_get_heating_curve(self, climate_zone_id: str) -> dict:
+        """Get the heating curve parameters and limits for a climate zone."""
+        return await self._async_get_json(f"/climate-zones/{climate_zone_id}/heating-curve")
+
+    async def async_set_heating_curve(
+        self, climate_zone_id: str, slope: float, base_setpoint: float
+    ) -> None:
+        """Write both slope and base setpoint for a climate zone's heating curve."""
+        await self._async_api_request(
+            "POST",
+            f"/climate-zones/{climate_zone_id}/heating-curve",
+            json={"slope": slope, "baseSetpoint": base_setpoint},
+        )
+
+    async def async_set_pre_heat(
+        self, appliance_id: str, enabled_by_zone: dict[str, bool]
+    ) -> None:
+        """Write preheat settings for every climate zone on an appliance."""
+        await self._async_api_request(
+            "POST",
+            f"/appliances/{appliance_id}/preheat",
+            json={
+                "climateZones": [
+                    {"climateZoneId": zone_id, "preHeatEnabled": enabled}
+                    for zone_id, enabled in enabled_by_zone.items()
+                ]
+            },
+        )
+
     async def async_get_hot_water_time_program(
         self, hot_water_zone_id: str, time_program_id: int
     ) -> dict:

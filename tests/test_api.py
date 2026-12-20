@@ -49,6 +49,11 @@ class ScheduleRequestTest(IsolatedAsyncioTestCase):
                 ("test-hot-water-zone", 3),
                 "/hot-water-zones/test-hot-water-zone/time-programs/3",
             ),
+            (
+                api.async_get_heating_curve,
+                ("test-climate-zone",),
+                "/climate-zones/test-climate-zone/heating-curve",
+            ),
         ):
             with self.subTest(path=path), patch.object(api, "_async_get_json") as request:
                 await read(*args)
@@ -104,6 +109,43 @@ class TemporaryOverrideTest(IsolatedAsyncioTestCase):
                 )
 
 
+class ConfigurationWriteTest(IsolatedAsyncioTestCase):
+    """Check the write endpoints for heating curves, activities, and preheat."""
+
+    async def test_payloads(self) -> None:
+        """Use the exact HTTP methods, paths, and JSON bodies expected by Remeha."""
+        api = RemehaHomeAPI()
+        with patch.object(api, "_async_api_request") as request:
+            await api.async_set_heating_curve("test-climate-zone", 1.4, 21.5)
+            request.assert_awaited_once_with(
+                "POST",
+                "/climate-zones/test-climate-zone/heating-curve",
+                json={"slope": 1.4, "baseSetpoint": 21.5},
+            )
+        with patch.object(api, "_async_api_request") as request:
+            payload = [{"activityNumber": 1, "temperature": 21.0}]
+            await api.async_set_heating_activities("test-climate-zone", payload)
+            request.assert_awaited_once_with(
+                "PUT",
+                "/climate-zones/test-climate-zone/activities/heating",
+                json=payload,
+            )
+        with patch.object(api, "_async_api_request") as request:
+            await api.async_set_pre_heat(
+                "test-appliance", {"zone-1": False, "zone-2": True}
+            )
+            request.assert_awaited_once_with(
+                "POST",
+                "/appliances/test-appliance/preheat",
+                json={
+                    "climateZones": [
+                        {"climateZoneId": "zone-1", "preHeatEnabled": False},
+                        {"climateZoneId": "zone-2", "preHeatEnabled": True},
+                    ]
+                },
+            )
+
+
 class APIErrorTest(IsolatedAsyncioTestCase):
     """Keep sensitive identifiers and response bodies out of error reporting."""
 
@@ -128,6 +170,7 @@ class APIErrorTest(IsolatedAsyncioTestCase):
             (api.async_get_activities, ("test-climate-zone",)),
             (api.async_get_heating_time_program, ("test-climate-zone", 1)),
             (api.async_get_hot_water_time_program, ("test-hot-water-zone", 1)),
+            (api.async_get_heating_curve, ("test-climate-zone",)),
         ):
             with self.subTest(read=read.__name__):
                 response.json = AsyncMock(side_effect=read_body)

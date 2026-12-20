@@ -213,6 +213,42 @@ Response:
 ]
 ```
 
+## PUT `/climate-zones/{climate_zone_id}/activities/heating`
+Update all heating activity temperatures for a climate zone together (cooling activities are unchanged).
+
+Request:
+```json
+[
+  { "activityNumber": 1, "temperature": 21.0 }
+]
+```
+
+## GET `/climate-zones/{climate_zone_id}/heating-curve`
+Get the heating curve parameters and limits (`slope`, `minimumSlope`, `maximumSlope`, `incrementSlope`, `baseSetpoint`, `minimumBaseSetpoint`, `maximumBaseSetpoint`, `incrementBaseSetpoint`). Zones without a heating curve typically return HTTP 404.
+
+## POST `/climate-zones/{climate_zone_id}/heating-curve`
+Write both heating curve parameters together.
+
+Request:
+```json
+{
+  "slope": 1.2,
+  "baseSetpoint": 20.0
+}
+```
+
+## POST `/appliances/{appliance_id}/preheat`
+Update preheat for all climate zones on an appliance together.
+
+Request:
+```json
+{
+  "climateZones": [
+    { "climateZoneId": "<climate zone uuid>", "preHeatEnabled": true }
+  ]
+}
+```
+
 ## GET `/hot-water-zones/{hot_water_zone_id}/time-programs/{time_program_id}`
 Get the switching points of a hot water time program. `comfortActive` selects the Comfort setpoint when true and Eco when false.
 
