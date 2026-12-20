@@ -66,8 +66,11 @@
         "energy_history_invalid_device": {
             "message": "Kies een geladen Remeha-toestel of warmtebron."
         },
-        "energy_history_invalid_range": {
+        "energy_history_start_after_completed": {
             "message": "De begindatum mag niet na de laatste volledige dag liggen."
+        },
+        "energy_history_invalid_range": {
+            "message": "De begindatum mag niet na de einddatum liggen."
         },
         "energy_history_range_too_large": {
             "message": "Vraag maximaal 366 opeenvolgende dagen tegelijk op."

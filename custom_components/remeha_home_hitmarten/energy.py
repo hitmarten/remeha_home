@@ -67,7 +67,13 @@ def gas_volume_m3(kwh, calorific_value) -> float | None:
     factor = valid_calorific_value(calorific_value)
     if factor is None or not _valid(kwh):
         return None
-    return round(kwh / factor, 3)
+    try:
+        volume = kwh / factor
+    except OverflowError:
+        return None
+    if not isfinite(volume):
+        return None
+    return round(volume, 3)
 
 
 def _ratio(delivered, consumed) -> float | None:
@@ -174,14 +180,16 @@ class ProducerIdResolver:
         producers: list[dict],
         *,
         appliance_type: str | None = None,
-    ) -> tuple[list[tuple[dict, str]], bool]:
+        log_duplicates: bool = True,
+    ) -> tuple[list[tuple[dict, str]], bool, bool]:
         """Resolve producer entries to stable IDs, skipping indistinguishable duplicates."""
         signatures = [
             _producer_signature(producer) if isinstance(producer, dict) else None
             for producer in producers
         ]
         counts = Counter(sig for sig in signatures if sig is not None)
-        if any(count > 1 for count in counts.values()):
+        skipped_duplicates = any(count > 1 for count in counts.values())
+        if skipped_duplicates and log_duplicates:
             _LOGGER.warning("Skipping duplicate indistinguishable heat source entries")
 
         candidates = [
@@ -214,7 +222,7 @@ class ProducerIdResolver:
 
             base_id = f"{appliance_id}_{instance}"
             reserve_base_for_heat_pump = (
-                is_heat_pump_appliance and energy_type == "NaturalGas"
+                is_heat_pump_appliance and energy_type != "Electric"
             )
             if base_id not in used_ids and not reserve_base_for_heat_pump:
                 source_id = base_id
@@ -235,21 +243,14 @@ class ProducerIdResolver:
 
         if changed:
             self.assignments[appliance_id] = existing
-        return resolved, changed
+        return resolved, changed, skipped_duplicates
 
-    def resolve_readonly(
-        self,
-        appliance_id: str,
-        producers: list[dict],
-        *,
-        appliance_type: str | None = None,
-    ) -> list[tuple[dict, str]]:
-        """Resolve producer IDs for history queries without mutating saved assignments."""
-        copy_resolver = ProducerIdResolver(self.snapshot())
-        resolved, _ = copy_resolver.resolve(
-            appliance_id, producers, appliance_type=appliance_type
-        )
-        return resolved
+    def appliance_id_for_source(self, source_id: str) -> str | None:
+        """Return the appliance ID that owns a persisted heat-source ID."""
+        for appliance_id, mapping in self.assignments.items():
+            if source_id in mapping.values():
+                return appliance_id
+        return None
 
 
 @dataclass(frozen=True)
@@ -298,9 +299,14 @@ class EnergyReading:
         return values
 
     def source_sensor_values(
-        self, source_id: str, keys: tuple[str, ...], *, reset: bool = False
+        self,
+        source_id: str,
+        keys: tuple[str, ...],
+        *,
+        reset: bool = False,
+        calorific_value: float | None = None,
     ) -> dict:
-        """Build sensor values for one heat source without resetting its seasonal ratio."""
+        """Build sensor values for one source, deriving gas m³ from raw kWh counters."""
         values = dict.fromkeys(keys)
         source = self.sources.get(source_id)
         if source is None:
@@ -309,10 +315,16 @@ class EnergyReading:
             for key in source.counters:
                 if key in values:
                     values[key] = 0.0
+                volume_key = GAS_VOLUME_MAP.get(key)
+                if volume_key in values:
+                    values[volume_key] = 0.0
         else:
             for key, value in source.counters.items():
                 if key in values:
                     values[key] = value
+                volume_key = GAS_VOLUME_MAP.get(key)
+                if volume_key in values:
+                    values[volume_key] = gas_volume_m3(value, calorific_value)
         if SOURCE_EFFICIENCY in values:
             values[SOURCE_EFFICIENCY] = source.efficiency
         return values
@@ -340,21 +352,6 @@ def _find_day_record(records: list, day: date) -> dict | None:
     return None
 
 
-def parse_energy(records: list, day: date) -> EnergyReading:
-    """Read the requested daily bucket, accepting older records without a flag."""
-    record = _find_day_record(records, day)
-    if record is None:
-        return EnergyReading()
-    counters = {key: record[key] for key in AGGREGATES if _valid(record.get(key))}
-    stats = record.get("producerPerformanceStatistics")
-    if stats is None:
-        return EnergyReading(counters)
-    producers = stats["producers"]
-    if not isinstance(producers, list):
-        raise TypeError("Expected producers")
-    return _add_producers(counters, producers)
-
-
 def parse_energy_sample(
     records: list,
     day: date,
@@ -377,7 +374,7 @@ def parse_energy_sample(
         raise TypeError("Expected producers")
 
     base_reading = _add_producers(counters, producers)
-    resolved, _ = resolver.resolve(
+    resolved, _, _ = resolver.resolve(
         appliance_id, producers, appliance_type=appliance_type
     )
     factor = valid_calorific_value(calorific_value)
@@ -407,6 +404,7 @@ def parse_energy_sample(
                 instance,
                 include_instance=name_counts[base_name] > 1,
             ),
+            "include_instance": name_counts[base_name] > 1,
             "model": producer_type or energy_type or "Heat Source",
             "has_gas_volume": energy_type == "NaturalGas" and factor is not None,
         }
@@ -421,11 +419,6 @@ def parse_energy_sample(
             for stat in PRODUCER_STATS
             if stat in allowed and _valid(producer.get(stat))
         }
-        if energy_type == "NaturalGas" and factor is not None:
-            for energy_key, volume_key in GAS_VOLUME_MAP.items():
-                volume = gas_volume_m3(src_counters.get(energy_key), factor)
-                if volume is not None:
-                    src_counters[volume_key] = volume
         src_efficiency = (
             producer["seasonalEfficiency"]
             if energy_type == "Electric" and _valid(producer.get("seasonalEfficiency"))
@@ -498,8 +491,9 @@ _GAS_HISTORY_FIELDS = {
 
 
 def _index_reported_days(records: list, start_date: date, end_date: date) -> dict[date, dict]:
-    """Index valid, reported daily records falling inside the requested range."""
+    """Index valid, reported daily records in range (first record wins per date)."""
     by_day: dict[date, dict] = {}
+    saw_duplicate_day = False
     for record in records:
         if not isinstance(record, dict) or record.get("isDataReported", True) is not True:
             continue
@@ -511,7 +505,12 @@ def _index_reported_days(records: list, start_date: date, end_date: date) -> dic
         except ValueError:
             continue
         if start_date <= day <= end_date:
+            if day in by_day:
+                saw_duplicate_day = True
+                continue
             by_day[day] = record
+    if saw_duplicate_day:
+        _LOGGER.warning("Ignoring duplicate daily energy history records for the same date")
     return by_day
 
 
@@ -602,6 +601,7 @@ def build_energy_history(
     period_cop_ch = [0.0, 0.0]
     period_cop_total = [0.0, 0.0]
     missing_days: list[str] = []
+    skipped_duplicate_days: list[str] = []
     days: list[dict] = []
 
     cursor = start_date
@@ -623,9 +623,14 @@ def build_energy_history(
         raw_producers = stats.get("producers") if isinstance(stats, dict) else []
         if not isinstance(raw_producers, list):
             raw_producers = []
-        resolved, _ = id_resolver.resolve(
-            appliance_id, raw_producers, appliance_type=appliance_type
+        resolved, _, skipped_duplicates = id_resolver.resolve(
+            appliance_id,
+            raw_producers,
+            appliance_type=appliance_type,
+            log_duplicates=False,
         )
+        if skipped_duplicates:
+            skipped_duplicate_days.append(cursor.isoformat())
 
         day_cop_ch = [0.0, 0.0]
         day_cop_total = [0.0, 0.0]
@@ -647,6 +652,12 @@ def build_energy_history(
         day_entry["sources"] = day_sources
         days.append(day_entry)
         cursor += timedelta(days=1)
+
+    if skipped_duplicate_days:
+        _LOGGER.warning(
+            "Skipped duplicate indistinguishable heat source entries on %s day(s)",
+            len(skipped_duplicate_days),
+        )
 
     source_totals: dict[str, dict] = {}
     for source_id, acc in source_acc.items():
@@ -673,6 +684,7 @@ def build_energy_history(
         "end_date": end_date.isoformat(),
         "complete": not missing_days,
         "missing_days": missing_days,
+        "skipped_duplicate_days": skipped_duplicate_days,
         "estimates": True,
         "totals": {
             **{key: _rounded_sum(values) for key, values in appliance_acc.items()},

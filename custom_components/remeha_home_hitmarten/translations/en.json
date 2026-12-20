@@ -70,8 +70,11 @@
         "energy_history_invalid_device": {
             "message": "Choose a loaded Remeha appliance or heat-source device."
         },
-        "energy_history_invalid_range": {
+        "energy_history_start_after_completed": {
             "message": "The start date must not be after the last completed day."
+        },
+        "energy_history_invalid_range": {
+            "message": "The start date must not be after the end date."
         },
         "energy_history_range_too_large": {
             "message": "Request at most 366 inclusive days at a time."

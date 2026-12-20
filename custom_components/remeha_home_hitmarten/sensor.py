@@ -10,7 +10,7 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -74,6 +74,7 @@ async def async_setup_entry(
 
     added_source_keys: set[tuple[str, str]] = set()
 
+    @callback
     def _add_producer_entities() -> None:
         new_entities = []
         for source_id, meta in coordinator.producers.items():

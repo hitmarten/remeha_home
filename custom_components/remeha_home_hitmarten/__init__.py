@@ -11,7 +11,7 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     HomeAssistantError,
@@ -34,7 +34,7 @@ from .const import (
     SERVICE_GET_ENERGY_HISTORY,
 )
 from .coordinator import RemehaHomeUpdateCoordinator
-from .energy import ProducerIdResolver, build_energy_history
+from .energy import build_energy_history
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,7 +60,14 @@ ENERGY_HISTORY_SCHEMA = vol.Schema(
 
 def _producer_storage_key(entry: ConfigEntry) -> str:
     """Return the per-entry storage key for resolved producer IDs."""
-    return f"{DOMAIN}_producer_ids_{entry.entry_id}"
+    return f"{DOMAIN}.producer_ids_{entry.entry_id}"
+
+
+def _device_entry_ids(device) -> tuple[str, ...] | set[str]:
+    """Read owning config entry IDs on both HA 2025.1.4 and HA 2026.8+."""
+    if hasattr(device, "config_entry_id"):
+        return (device.config_entry_id,) if device.config_entry_id is not None else ()
+    return device.config_entries
 
 
 def _resolve_history_target(
@@ -73,7 +80,7 @@ def _resolve_history_target(
             translation_domain=DOMAIN, translation_key="energy_history_invalid_device"
         )
     entries = hass.data.get(DOMAIN, {})
-    for entry_id in device.config_entries:
+    for entry_id in _device_entry_ids(device):
         if entry_id not in entries:
             continue
         entry = hass.config_entries.async_get_entry(entry_id)
@@ -92,12 +99,12 @@ def _resolve_history_target(
     )
 
 
-def _async_register_services(hass: HomeAssistant) -> None:
+def _register_services(hass: HomeAssistant) -> None:
     """Register domain-level read-only actions once."""
     if hass.services.has_service(DOMAIN, SERVICE_GET_ENERGY_HISTORY):
         return
 
-    async def _async_get_energy_history(call: ServiceCall) -> dict:
+    async def _async_get_energy_history(call: ServiceCall) -> ServiceResponse:
         device_id = call.data["device_id"]
         start_date = call.data["start_date"]
         entry, api, coordinator, appliance_id = _resolve_history_target(hass, device_id)
@@ -105,6 +112,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
         requested_end = call.data.get("end_date", last_completed)
         end_date = min(requested_end, last_completed)
 
+        if start_date > last_completed:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="energy_history_start_after_completed",
+            )
         if start_date > end_date:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="energy_history_invalid_range"
@@ -137,6 +149,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="energy_history_failed"
             ) from None
+        except (ContentTypeError, JSONDecodeError, UnicodeDecodeError):
+            _LOGGER.warning("Could not decode energy history response as JSON")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="energy_history_failed"
+            ) from None
         except ClientResponseError as err:
             if err.status == 401:
                 entry.async_start_reauth(hass)
@@ -144,16 +161,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="energy_history_failed"
             ) from None
-        except (
-            ClientError,
-            ContentTypeError,
-            JSONDecodeError,
-            KeyError,
-            TimeoutError,
-            TypeError,
-            UnicodeDecodeError,
-            ValueError,
-        ):
+        except (ClientError, KeyError, TimeoutError, TypeError, ValueError):
             _LOGGER.warning("Energy history request failed")
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="energy_history_failed"
@@ -176,7 +184,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         hass,
         RemehaHomeOAuth2Implementation(async_get_clientsession(hass)),
     )
-    _async_register_services(hass)
+    _register_services(hass)
 
     return True
 
@@ -208,15 +216,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     api = RemehaHomeAPI(oauth_session)
     coordinator = RemehaHomeUpdateCoordinator(hass, api, entry)
 
-    producer_store = Store(hass, PRODUCER_STORAGE_VERSION, _producer_storage_key(entry))
+    producer_store: Store[dict[str, dict[str, str]]] = Store(
+        hass,
+        PRODUCER_STORAGE_VERSION,
+        _producer_storage_key(entry),
+        atomic_writes=True,
+    )
     saved_ids = await producer_store.async_load()
-    coordinator.producer_ids = ProducerIdResolver(saved_ids)
+    coordinator.load_producer_ids(saved_ids)
 
-    async def _async_save_producer_ids(assignments: dict) -> None:
+    async def _async_save_producer_ids(assignments: dict[str, dict[str, str]]) -> bool:
         try:
             await producer_store.async_save(assignments)
         except Exception:
             _LOGGER.warning("Could not save heat source IDs")
+            return False
+        return True
 
     coordinator.on_producer_ids_changed = _async_save_producer_ids
 
@@ -242,4 +257,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Remove persisted heat-source IDs when deleting the config entry."""
-    await Store(hass, PRODUCER_STORAGE_VERSION, _producer_storage_key(entry)).async_remove()
+    await Store(
+        hass,
+        PRODUCER_STORAGE_VERSION,
+        _producer_storage_key(entry),
+        atomic_writes=True,
+    ).async_remove()

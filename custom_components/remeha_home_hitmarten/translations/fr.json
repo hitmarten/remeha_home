@@ -66,8 +66,11 @@
         "energy_history_invalid_device": {
             "message": "Choisissez un appareil Remeha ou une source de chaleur chargée."
         },
-        "energy_history_invalid_range": {
+        "energy_history_start_after_completed": {
             "message": "La date de début ne peut pas être postérieure au dernier jour complet."
+        },
+        "energy_history_invalid_range": {
+            "message": "La date de début ne peut pas être postérieure à la date de fin."
         },
         "energy_history_range_too_large": {
             "message": "Demandez au maximum 366 jours consécutifs à la fois."

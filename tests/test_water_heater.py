@@ -349,11 +349,26 @@ class TranslationTest(TestCase):
             return dict(pairs)
 
         translations = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN / "translations"
-        for lang in ("en", "fr", "nl"):
+        loaded = {
+            lang: json.loads(
+                (translations / f"{lang}.json").read_text(encoding="utf-8"),
+                object_pairs_hook=unique_keys,
+            )
+            for lang in ("en", "fr", "nl")
+        }
+        expected_exceptions = set(loaded["en"]["exceptions"])
+        expected_services = set(loaded["en"]["services"])
+        for lang, data in loaded.items():
             with self.subTest(lang=lang):
-                content = (translations / f"{lang}.json").read_text(encoding="utf-8")
-                errors = json.loads(content, object_pairs_hook=unique_keys)["exceptions"]
-                for key in ("boost_requires_schedule", "hot_water_temperature_out_of_range",
-                            "hot_water_mode_unconfirmed", "timed_override_unsupported",
-                            "timed_override_requires_auto", "timed_override_temperature"):
-                    self.assertTrue(errors[key]["message"])
+                errors = data["exceptions"]
+                self.assertEqual(set(errors), expected_exceptions)
+                for value in errors.values():
+                    self.assertTrue(value["message"])
+                services = data["services"]
+                self.assertEqual(set(services), expected_services)
+                for svc_key, expected_svc in loaded["en"]["services"].items():
+                    self.assertTrue(services[svc_key]["name"])
+                    self.assertTrue(services[svc_key]["description"])
+                    self.assertEqual(
+                        set(services[svc_key]["fields"]), set(expected_svc["fields"])
+                    )

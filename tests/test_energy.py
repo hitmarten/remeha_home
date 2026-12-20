@@ -6,9 +6,10 @@ from unittest import TestCase
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from aiohttp import ContentTypeError
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import STATE_UNKNOWN, UnitOfEnergy, UnitOfVolume
+from homeassistant.const import UnitOfEnergy, UnitOfVolume
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.helpers.storage import Store
@@ -35,6 +36,14 @@ from remeha_fixtures import (
 APPLIANCE_ID = "test-appliance"
 
 
+def _devices_by_identifier(hass, entry_id: str) -> dict:
+    """List a config entry's devices without deprecated registry helpers."""
+    devices = device_registry.async_entries_for_config_entry(
+        device_registry.async_get(hass), entry_id
+    )
+    return {ident: dev for dev in devices for ident in dev.identifiers}
+
+
 class ProducerIdResolverTest(TestCase):
     """Check deterministic, persistent heat-source identifiers."""
 
@@ -51,8 +60,9 @@ class ProducerIdResolverTest(TestCase):
             "energyType": "NaturalGas",
         }
         resolver = ProducerIdResolver()
-        resolved, changed = resolver.resolve(APPLIANCE_ID, [pump, boiler])
+        resolved, changed, skipped = resolver.resolve(APPLIANCE_ID, [pump, boiler])
         self.assertTrue(changed)
+        self.assertFalse(skipped)
         self.assertEqual(
             {item["producerType"]: sid for item, sid in resolved},
             {
@@ -76,7 +86,7 @@ class ProducerIdResolverTest(TestCase):
         results = []
         for order in ([pump, boiler], [boiler, pump]):
             resolver = ProducerIdResolver()
-            resolved, _ = resolver.resolve(APPLIANCE_ID, order)
+            resolved, _, _ = resolver.resolve(APPLIANCE_ID, order)
             results.append({item["producerType"]: sid for item, sid in resolved})
         self.assertEqual(results[0], results[1])
         self.assertEqual(
@@ -90,23 +100,28 @@ class ProducerIdResolverTest(TestCase):
         # Temporarily missing heat pump keeps the boiler's assigned ID intact.
         resolver = ProducerIdResolver()
         resolver.resolve(APPLIANCE_ID, [pump, boiler])
-        partial, changed = resolver.resolve(APPLIANCE_ID, [boiler])
+        partial, changed, _ = resolver.resolve(APPLIANCE_ID, [boiler])
         self.assertFalse(changed)
         self.assertEqual(partial, [(boiler, f"{APPLIANCE_ID}_1_GasBoiler")])
 
         restored = ProducerIdResolver(resolver.snapshot())
-        resolved_after, _ = restored.resolve(APPLIANCE_ID, [boiler, pump])
+        resolved_after, _, _ = restored.resolve(APPLIANCE_ID, [boiler, pump])
         self.assertEqual(
             {item["producerType"]: sid for item, sid in resolved_after},
             results[0],
         )
 
-    def test_heat_pump_appliance_reserves_base_id_for_heat_pump(self) -> None:
-        """A boiler seen first on a hybrid heat pump does not claim the base ID."""
+    def test_heat_pump_appliance_reserves_base_id_for_electric(self) -> None:
+        """Non-electric peers seen first on a heat-pump appliance do not claim base ID."""
         boiler = {
             "instanceWithinDevice": 1,
             "producerType": "GasBoiler",
             "energyType": "NaturalGas",
+        }
+        solar = {
+            "instanceWithinDevice": 1,
+            "producerType": "SolarThermal",
+            "energyType": "Solar",
         }
         pump = {
             "instanceWithinDevice": 1,
@@ -114,18 +129,25 @@ class ProducerIdResolverTest(TestCase):
             "energyType": "Electric",
         }
         resolver = ProducerIdResolver()
-        first, _ = resolver.resolve(
-            APPLIANCE_ID, [boiler], appliance_type="HeatPump"
+        first, _, _ = resolver.resolve(
+            APPLIANCE_ID, [boiler, solar], appliance_type="HeatPump"
         )
-        self.assertEqual(first, [(boiler, f"{APPLIANCE_ID}_1_GasBoiler")])
-        second, _ = resolver.resolve(
-            APPLIANCE_ID, [boiler, pump], appliance_type="HeatPump"
+        self.assertEqual(
+            {item["producerType"]: sid for item, sid in first},
+            {
+                "GasBoiler": f"{APPLIANCE_ID}_1_GasBoiler",
+                "SolarThermal": f"{APPLIANCE_ID}_1_SolarThermal",
+            },
+        )
+        second, _, _ = resolver.resolve(
+            APPLIANCE_ID, [boiler, solar, pump], appliance_type="HeatPump"
         )
         self.assertEqual(
             {item["producerType"]: sid for item, sid in second},
             {
                 "HeatPumpAirSource": f"{APPLIANCE_ID}_1",
                 "GasBoiler": f"{APPLIANCE_ID}_1_GasBoiler",
+                "SolarThermal": f"{APPLIANCE_ID}_1_SolarThermal",
             },
         )
 
@@ -137,7 +159,7 @@ class ProducerIdResolverTest(TestCase):
             "energyType": "NaturalGas",
         }
         resolver = ProducerIdResolver()
-        resolved, _ = resolver.resolve(APPLIANCE_ID, [boiler], appliance_type="Boiler")
+        resolved, _, _ = resolver.resolve(APPLIANCE_ID, [boiler], appliance_type="Boiler")
         self.assertEqual(resolved, [(boiler, f"{APPLIANCE_ID}_1")])
 
     def test_indistinguishable_duplicates_and_bad_instances_are_skipped(self) -> None:
@@ -151,7 +173,7 @@ class ProducerIdResolverTest(TestCase):
         with self.assertLogs(
             f"custom_components.{DOMAIN}.energy", "WARNING"
         ) as logs:
-            resolved, changed = resolver.resolve(
+            resolved, changed, skipped = resolver.resolve(
                 APPLIANCE_ID,
                 [
                     pump,
@@ -162,29 +184,19 @@ class ProducerIdResolverTest(TestCase):
             )
         self.assertEqual(resolved, [])
         self.assertFalse(changed)
+        self.assertTrue(skipped)
         self.assertIn("duplicate indistinguishable", "\n".join(logs.output))
-
-    def test_resolve_readonly_does_not_mutate_assignments(self) -> None:
-        """History lookups never persist newly seen producer IDs."""
-        boiler = {
-            "instanceWithinDevice": 2,
-            "producerType": "GasBoiler",
-            "energyType": "NaturalGas",
-        }
-        resolver = ProducerIdResolver()
-        resolved = resolver.resolve_readonly(APPLIANCE_ID, [boiler])
-        self.assertEqual(resolved, [(boiler, f"{APPLIANCE_ID}_2")])
-        self.assertEqual(resolver.snapshot(), {})
 
 
 class GasVolumeAndHistoryHelperTest(TestCase):
     """Verify calorific validation, day cutoffs, missing days, and paired COP."""
 
     def test_gas_volume_validation(self) -> None:
-        """Convert kWh to m³ only when the conversion factor is strictly positive."""
+        """Convert kWh to m³ only when the factor is valid and division stays finite."""
         self.assertEqual(valid_calorific_value(10.0), 10.0)
         self.assertEqual(gas_volume_m3(5.0, 10.0), 0.5)
         self.assertEqual(gas_volume_m3(4.0, 10.8134), 0.37)
+        self.assertIsNone(gas_volume_m3(10.0, 1e-320))
         for bad in (None, 0, 0.0, -9.8, True, False, "10.0", float("nan"), float("inf")):
             with self.subTest(factor=bad):
                 self.assertIsNone(valid_calorific_value(bad))
@@ -255,6 +267,8 @@ class GasVolumeAndHistoryHelperTest(TestCase):
                             "energyType": "Electric",
                             "energyConsumptionCH": 10.0,
                             "energyProductionCH": None,
+                            "energyConsumptionTotal": 0.0,
+                            "energyProductionTotal": 5.0,
                         }
                     ]
                 },
@@ -292,21 +306,96 @@ class GasVolumeAndHistoryHelperTest(TestCase):
         )
         self.assertFalse(result["complete"])
         self.assertEqual(result["missing_days"], ["2026-01-02", "2026-01-03"])
+        self.assertEqual(result["skipped_duplicate_days"], [])
         self.assertTrue(result["estimates"])
         self.assertEqual(len(result["days"]), 3)
         self.assertEqual(result["totals"]["appliance_heating_consumed_kwh"], 40.0)
         self.assertEqual(result["totals"]["indicative_heating_cop"], 4.33)
+        self.assertEqual(result["totals"]["indicative_total_cop"], 4.33)
 
         pump_total = result["totals"]["sources"][f"{APPLIANCE_ID}_1"]
         self.assertEqual(pump_total["heating_consumed_kwh"], 40.0)
         self.assertEqual(pump_total["heating_delivered_kwh"], 130.0)
         self.assertEqual(pump_total["indicative_heating_cop"], 4.33)
+        self.assertEqual(pump_total["indicative_total_cop"], 4.33)
 
         boiler_total = result["totals"]["sources"][f"{APPLIANCE_ID}_1_GasBoiler"]
         self.assertEqual(boiler_total["heating_consumed_kwh"], 5.0)
         self.assertEqual(boiler_total["gas_heating_volume_m3"], 0.5)
         self.assertEqual(boiler_total["gas_total_volume_m3"], 0.6)
         self.assertNotIn("indicative_heating_cop", boiler_total)
+
+    def test_history_duplicate_dates_and_duplicate_producers_log_once(self) -> None:
+        """Keep first duplicate date record and warn once across skipped-duplicate days."""
+        dup_pump = {
+            "instanceWithinDevice": 1,
+            "producerType": "HeatPumpAirSource",
+            "energyType": "Electric",
+            "energyConsumptionCH": 2.0,
+        }
+        records = [
+            {
+                "timeStamp": "2026-01-01T08:00:00+00:00",
+                "heatingEnergyConsumed": 5.0,
+                "producerPerformanceStatistics": {"producers": [dup_pump, dict(dup_pump)]},
+            },
+            {
+                "timeStamp": "2026-01-01T18:00:00+00:00",
+                "heatingEnergyConsumed": 99.0,
+            },
+            {
+                "timeStamp": "2026-01-02T12:00:00+00:00",
+                "heatingEnergyConsumed": 6.0,
+                "producerPerformanceStatistics": {"producers": [dup_pump, dict(dup_pump)]},
+            },
+        ]
+        with self.assertLogs(f"custom_components.{DOMAIN}.energy", "WARNING") as logs:
+            result = build_energy_history(
+                records,
+                APPLIANCE_ID,
+                date(2026, 1, 1),
+                date(2026, 1, 2),
+                requested_end_date=date(2026, 1, 2),
+                device_id="ha-device-1",
+            )
+        self.assertEqual(result["days"][0]["appliance_heating_consumed_kwh"], 5.0)
+        self.assertEqual(result["skipped_duplicate_days"], ["2026-01-01", "2026-01-02"])
+        self.assertEqual(
+            sum("Skipped duplicate indistinguishable" in msg for msg in logs.output), 1
+        )
+        self.assertEqual(
+            sum("Ignoring duplicate daily energy history" in msg for msg in logs.output), 1
+        )
+
+    def test_history_gas_only_has_no_cop(self) -> None:
+        """Gas-only appliances leave indicative COP empty."""
+        records = [
+            {
+                "timeStamp": "2026-01-01T12:00:00+00:00",
+                "heatingEnergyConsumed": 10.0,
+                "producerPerformanceStatistics": {
+                    "producers": [
+                        {
+                            "instanceWithinDevice": 1,
+                            "producerType": "GasBoiler",
+                            "energyType": "NaturalGas",
+                            "energyConsumptionCH": 10.0,
+                        }
+                    ]
+                },
+            }
+        ]
+        result = build_energy_history(
+            records,
+            APPLIANCE_ID,
+            date(2026, 1, 1),
+            date(2026, 1, 1),
+            requested_end_date=date(2026, 1, 1),
+            device_id="ha-device-1",
+            calorific_value=10.0,
+        )
+        self.assertIsNone(result["totals"]["indicative_heating_cop"])
+        self.assertIsNone(result["totals"]["indicative_total_cop"])
 
 
 class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
@@ -342,13 +431,10 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         self.assertEqual(entry.state, ConfigEntryState.LOADED)
         return entry
 
-    async def test_hybrid_devices_gas_volume_and_existing_appliance_sensors(self) -> None:
-        """Create linked heat-pump and gas-boiler devices with distinct kWh and m³ entities."""
+    async def test_hybrid_devices_reload_persistence_and_remove(self) -> None:
+        """Persist IDs across reordered/missing reloads and clean up on removal."""
         entry = await self._setup_entry()
-        devices = device_registry.async_entries_for_config_entry(
-            device_registry.async_get(self.hass), entry.entry_id
-        )
-        by_id = {ident: dev for dev in devices for ident in dev.identifiers}
+        by_id = _devices_by_identifier(self.hass, entry.entry_id)
         appliance = by_id[(DOMAIN, APPLIANCE_ID)]
         pump = by_id[(DOMAIN, f"{APPLIANCE_ID}_1")]
         boiler = by_id[(DOMAIN, f"{APPLIANCE_ID}_1_GasBoiler")]
@@ -372,6 +458,12 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         )
         boiler_m3 = ent_reg.async_get_entity_id(
             "sensor", DOMAIN, f"{DOMAIN}_{APPLIANCE_ID}_1_GasBoiler_gasVolumeCH"
+        )
+        boiler_dhw_m3 = ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_{APPLIANCE_ID}_1_GasBoiler_gasVolumeDHW"
+        )
+        boiler_tot_m3 = ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_{APPLIANCE_ID}_1_GasBoiler_gasVolumeTotal"
         )
         self.assertNotEqual(boiler_kwh, boiler_m3)
 
@@ -400,6 +492,8 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         self.assertEqual(
             m3_state.attributes["state_class"], SensorStateClass.TOTAL_INCREASING
         )
+        self.assertEqual(self.hass.states.get(boiler_dhw_m3).state, "0.2")
+        self.assertEqual(self.hass.states.get(boiler_tot_m3).state, "0.6")
 
         # Existing appliance energy sensor identity and unit remain preserved.
         appliance_ch = ent_reg.async_get_entity_id(
@@ -407,6 +501,11 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         )
         self.assertIsNotNone(appliance_ch)
         ent_reg.async_update_entity(appliance_ch, disabled_by=None)
+
+        # Reload with reordered producers; IDs and device count stay identical.
+        reordered = deepcopy(self.hybrid)
+        reordered["data"][0]["producerPerformanceStatistics"]["producers"].reverse()
+        self.api.async_get_daily_consumption.return_value = reordered
         await self.hass.config_entries.async_reload(entry.entry_id)
         await self.hass.async_block_till_done()
         app_state = self.hass.states.get(appliance_ch)
@@ -414,37 +513,77 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         self.assertEqual(
             app_state.attributes["unit_of_measurement"], UnitOfEnergy.KILO_WATT_HOUR
         )
+        self.assertEqual(len(_devices_by_identifier(self.hass, entry.entry_id)), len(by_id))
 
-        # Reload created no duplicate devices.
-        reloaded_devices = device_registry.async_entries_for_config_entry(
-            device_registry.async_get(self.hass), entry.entry_id
+        # Reload with boiler omitted: history action still accepts the persisted boiler device.
+        only_pump = deepcopy(self.hybrid)
+        only_pump["data"][0]["producerPerformanceStatistics"]["producers"] = [
+            self.hybrid["data"][0]["producerPerformanceStatistics"]["producers"][0]
+        ]
+        self.api.async_get_daily_consumption.return_value = only_pump
+        await self.hass.config_entries.async_reload(entry.entry_id)
+        await self.hass.async_block_till_done()
+        history_record = deepcopy(self.hybrid)
+        history_record["data"][0]["timeStamp"] = "2026-01-09T12:00:00+00:00"
+        self.api.async_get_daily_consumption_range.return_value = history_record
+        history_resp = await self.hass.services.async_call(
+            DOMAIN,
+            SERVICE_GET_ENERGY_HISTORY,
+            {"device_id": boiler.id, "start_date": "2026-01-09"},
+            blocking=True,
+            return_response=True,
         )
-        self.assertEqual(len(reloaded_devices), len(devices))
+        self.assertTrue(history_resp["complete"])
 
-        # Persisted IDs were written to storage.
-        saved = await Store(
-            self.hass, 1, f"{DOMAIN}_producer_ids_{entry.entry_id}"
-        ).async_load()
+        # Persisted IDs use the dot-delimited integration storage key and are removed on delete.
+        store = Store(self.hass, 1, f"{DOMAIN}.producer_ids_{entry.entry_id}", atomic_writes=True)
+        saved = await store.async_load()
         self.assertEqual(
             saved[APPLIANCE_ID]["1:GasBoiler:NaturalGas"],
             f"{APPLIANCE_ID}_1_GasBoiler",
         )
+        await self.hass.config_entries.async_remove(entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertIsNone(await store.async_load())
 
-    async def test_missing_source_and_invalid_factor_preserve_readings(self) -> None:
-        """A dropped source keeps its last reading; invalid gas factors omit m³ sensors."""
+    async def test_failed_producer_id_save_retries_next_poll(self) -> None:
+        """A transient save failure must be retried on the following refresh."""
+        entry = await self._setup_entry()
+        coordinator = self.hass.data[DOMAIN][entry.entry_id]["coordinator"]
+        coordinator._persisted_producer_ids = {}
+        attempts = []
+
+        async def _flaky_save(assignments):
+            attempts.append(assignments)
+            return len(attempts) >= 2
+
+        coordinator.on_producer_ids_changed = _flaky_save
+        self.clock.return_value += 900
+        await coordinator.async_refresh()
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(coordinator._persisted_producer_ids, {})
+
+        self.clock.return_value += 900
+        await coordinator.async_refresh()
+        self.assertEqual(len(attempts), 2)
+        self.assertIn(APPLIANCE_ID, coordinator._persisted_producer_ids)
+
+    async def test_gas_factor_transitions_and_missing_source(self) -> None:
+        """Keep day factor stable across invalid/changed values and preserve dropped sources."""
         self.dashboard["appliances"][0]["gasCalorificValue"] = 0
         entry = await self._setup_entry()
         ent_reg = entity_registry.async_get(self.hass)
         boiler_kwh = ent_reg.async_get_entity_id(
             "sensor", DOMAIN, f"{DOMAIN}_{APPLIANCE_ID}_1_GasBoiler_energyConsumptionCH"
         )
-        boiler_m3 = ent_reg.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_{APPLIANCE_ID}_1_GasBoiler_gasVolumeCH"
-        )
         self.assertIsNotNone(boiler_kwh)
-        self.assertIsNone(boiler_m3)
+        self.assertIsNone(
+            ent_reg.async_get_entity_id(
+                "sensor", DOMAIN, f"{DOMAIN}_{APPLIANCE_ID}_1_GasBoiler_gasVolumeCH"
+            )
+        )
 
-        # Later report brings a valid gas factor and temporarily omits the gas boiler.
+        # Temporarily omit boiler while factor becomes valid; last reading stays intact.
         self.dashboard["appliances"][0]["gasCalorificValue"] = 10.0
         missing_boiler = deepcopy(self.hybrid)
         missing_boiler["data"][0]["producerPerformanceStatistics"]["producers"] = [
@@ -457,7 +596,7 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         await self.hass.async_block_till_done()
         self.assertEqual(self.hass.states.get(boiler_kwh).state, "4.0")
 
-        # When the boiler returns with a valid factor, m³ sensors appear dynamically.
+        # Boiler returns with factor 10.0 -> gasVolumeCH created dynamically at 0.4 m³.
         self.api.async_get_daily_consumption.return_value = self.hybrid
         self.clock.return_value += 900
         await coordinator.async_refresh()
@@ -465,11 +604,51 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         boiler_m3 = ent_reg.async_get_entity_id(
             "sensor", DOMAIN, f"{DOMAIN}_{APPLIANCE_ID}_1_GasBoiler_gasVolumeCH"
         )
-        self.assertIsNotNone(boiler_m3)
         self.assertEqual(self.hass.states.get(boiler_m3).state, "0.4")
 
-    async def test_midnight_rollover_resets_sources_once(self) -> None:
-        """Daily reset zeros producer counters for one refresh without resetting efficiency."""
+        # Factor turns invalid and later changes mid-day: day stays locked at 10.0.
+        updated = deepcopy(self.hybrid)
+        updated["data"][0]["producerPerformanceStatistics"]["producers"][1][
+            "energyConsumptionCH"
+        ] = 6.0
+        self.api.async_get_daily_consumption.return_value = updated
+        for new_factor in (None, 12.0):
+            self.dashboard["appliances"][0]["gasCalorificValue"] = new_factor
+            self.clock.return_value += 900
+            await coordinator.async_refresh()
+            self.assertEqual(self.hass.states.get(boiler_kwh).state, "6.0")
+            self.assertEqual(self.hass.states.get(boiler_m3).state, "0.6")
+
+    async def test_same_type_peer_name_does_not_oscillate(self) -> None:
+        """Keep numbered names when one of two identical heat-pump peers drops out."""
+        second_pump = {
+            "instanceWithinDevice": 2,
+            "producerType": "HeatPumpAirSource",
+            "energyType": "Electric",
+            "energyConsumptionCH": 2.0,
+        }
+        two_pumps = deepcopy(self.hybrid)
+        two_pumps["data"][0]["producerPerformanceStatistics"]["producers"] = [
+            two_pumps["data"][0]["producerPerformanceStatistics"]["producers"][0],
+            second_pump,
+        ]
+        self.api.async_get_daily_consumption.return_value = two_pumps
+        entry = await self._setup_entry()
+        coordinator = self.hass.data[DOMAIN][entry.entry_id]["coordinator"]
+        self.assertEqual(coordinator.producers[f"{APPLIANCE_ID}_1"]["name"], "Heat Pump 1")
+        self.assertEqual(coordinator.producers[f"{APPLIANCE_ID}_2"]["name"], "Heat Pump 2")
+
+        one_pump = deepcopy(two_pumps)
+        one_pump["data"][0]["producerPerformanceStatistics"]["producers"] = [
+            two_pumps["data"][0]["producerPerformanceStatistics"]["producers"][0]
+        ]
+        self.api.async_get_daily_consumption.return_value = one_pump
+        self.clock.return_value += 900
+        await coordinator.async_refresh()
+        self.assertEqual(coordinator.producers[f"{APPLIANCE_ID}_1"]["name"], "Heat Pump 1")
+
+    async def test_midnight_rollover_resets_sources_and_applies_new_factor(self) -> None:
+        """Daily reset zeros kWh and m³ together, keeps efficiency, and switches factor."""
         entry = await self._setup_entry()
         coordinator = self.hass.data[DOMAIN][entry.entry_id]["coordinator"]
         ent_reg = entity_registry.async_get(self.hass)
@@ -479,11 +658,18 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         pump_eff = ent_reg.async_get_entity_id(
             "sensor", DOMAIN, f"{DOMAIN}_{APPLIANCE_ID}_1_seasonalEfficiency"
         )
+        boiler_kwh = ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_{APPLIANCE_ID}_1_GasBoiler_energyConsumptionCH"
+        )
+        boiler_m3 = ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_{APPLIANCE_ID}_1_GasBoiler_gasVolumeCH"
+        )
 
-        # Advance past midnight with a late addition to yesterday plus today's reading.
+        # Past midnight: yesterday updates, factor turns invalid for yesterday, new day uses 12.0.
         self.now_patch.now.return_value = datetime(
             2026, 1, 11, 0, 15, tzinfo=ZoneInfo("Europe/Amsterdam")
         )
+        self.dashboard["appliances"][0]["gasCalorificValue"] = 12.0
         yesterday = deepcopy(self.hybrid)
         yesterday["data"][0]["heatingEnergyConsumed"] = 13.0
         yesterday["data"][0]["producerPerformanceStatistics"]["producers"][0][
@@ -491,44 +677,50 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         ] = 9.0
         today = deepcopy(self.hybrid)
         today["data"][0]["timeStamp"] = "2026-01-11T00:05:00+00:00"
-        today["data"][0]["heatingEnergyConsumed"] = 2.0
+        today["data"][0]["heatingEnergyConsumed"] = 7.5
         today["data"][0]["producerPerformanceStatistics"]["producers"][0][
             "energyConsumptionCH"
         ] = 1.5
         today["data"][0]["producerPerformanceStatistics"]["producers"][1][
             "energyConsumptionCH"
-        ] = 0.5
+        ] = 6.0
 
         async def _by_day(appliance_id, day):
             return today if day == date(2026, 1, 11) else yesterday
 
         self.api.async_get_daily_consumption.side_effect = _by_day
 
-        # First observation of yesterday's changed total waits 15 minutes to confirm stability.
+        # First observation waits 15 minutes for stability.
         self.clock.return_value += 900
         await coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(pump_ch).state, "9.0")
+        self.assertEqual(self.hass.states.get(boiler_m3).state, "0.4")
 
-        # Second identical observation 15 minutes later emits the one-refresh zero reset.
+        # Missing gas factor on the next poll must NOT stall rollover.
+        self.dashboard["appliances"][0]["gasCalorificValue"] = None
         self.clock.return_value += 900
         await coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(pump_ch).state, "0.0")
+        self.assertEqual(self.hass.states.get(boiler_kwh).state, "0.0")
+        self.assertEqual(self.hass.states.get(boiler_m3).state, "0.0")
         self.assertEqual(self.hass.states.get(pump_eff).state, "3.4")
 
-        # Next poll publishes today's buffered reading without an extra request.
+        # Next poll publishes today's buffered readings with today's 12.0 factor (6.0 / 12.0 = 0.5).
         calls_before = self.api.async_get_daily_consumption.await_count
         self.clock.return_value += 60
         await coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(pump_ch).state, "1.5")
+        self.assertEqual(self.hass.states.get(boiler_kwh).state, "6.0")
+        self.assertEqual(self.hass.states.get(boiler_m3).state, "0.5")
         self.assertEqual(self.api.async_get_daily_consumption.await_count, calls_before)
 
-    async def test_energy_history_action_bounds_and_readonly(self) -> None:
-        """Accept appliance or source devices, clamp future dates, and leave state intact."""
+    async def test_energy_history_action_bounds_errors_and_readonly(self) -> None:
+        """Accept appliance or source devices, clamp dates, classify errors, and keep state."""
         entry = await self._setup_entry()
-        dev_reg = device_registry.async_get(self.hass)
-        appliance_dev = dev_reg.async_get_device({(DOMAIN, APPLIANCE_ID)})
-        pump_dev = dev_reg.async_get_device({(DOMAIN, f"{APPLIANCE_ID}_1")})
-        zone_dev = dev_reg.async_get_device({(DOMAIN, "test-climate-zone")})
+        by_id = _devices_by_identifier(self.hass, entry.entry_id)
+        appliance_dev = by_id[(DOMAIN, APPLIANCE_ID)]
+        pump_dev = by_id[(DOMAIN, f"{APPLIANCE_ID}_1")]
+        zone_dev = by_id[(DOMAIN, "test-climate-zone")]
 
         history_record = deepcopy(self.hybrid)
         history_record["data"][0]["timeStamp"] = "2026-01-08T12:00:00+00:00"
@@ -562,6 +754,23 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
             APPLIANCE_ID, date(2026, 1, 8), date(2026, 1, 9)
         )
 
+        # Omitted end_date before 06:00 uses day before yesterday (2026-01-08).
+        self.now_patch.now.return_value = datetime(
+            2026, 1, 10, 5, 59, tzinfo=ZoneInfo("Europe/Amsterdam")
+        )
+        omitted = await self.hass.services.async_call(
+            DOMAIN,
+            SERVICE_GET_ENERGY_HISTORY,
+            {"device_id": appliance_dev.id, "start_date": "2026-01-08"},
+            blocking=True,
+            return_response=True,
+        )
+        self.assertEqual(omitted["end_date"], "2026-01-08")
+        self.assertTrue(omitted["complete"])
+        self.now_patch.now.return_value = datetime(
+            2026, 1, 10, 12, 0, tzinfo=ZoneInfo("Europe/Amsterdam")
+        )
+
         # States and stored producer IDs remain completely untouched.
         self.assertEqual(
             {state.entity_id: state.state for state in self.hass.states.async_all()},
@@ -574,8 +783,12 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
             before_ids,
         )
 
-        # Climate zone and unknown device IDs are rejected.
-        for bad_id in (zone_dev.id, "does-not-exist"):
+        # Foreign device, climate zone, and unknown device IDs are rejected.
+        foreign = device_registry.async_get(self.hass).async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={("other_domain", "foreign-device")},
+        )
+        for bad_id in (zone_dev.id, foreign.id, "does-not-exist"):
             with self.assertRaises(ServiceValidationError):
                 await self.hass.services.async_call(
                     DOMAIN,
@@ -585,8 +798,8 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
                     return_response=True,
                 )
 
-        # Range starting after latest completed day is rejected.
-        with self.assertRaises(ServiceValidationError):
+        # Start date after last completed day vs start_date > end_date use distinct errors.
+        with self.assertRaises(ServiceValidationError) as after_err:
             await self.hass.services.async_call(
                 DOMAIN,
                 SERVICE_GET_ENERGY_HISTORY,
@@ -594,6 +807,22 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
                 blocking=True,
                 return_response=True,
             )
+        self.assertEqual(
+            after_err.exception.translation_key, "energy_history_start_after_completed"
+        )
+        with self.assertRaises(ServiceValidationError) as order_err:
+            await self.hass.services.async_call(
+                DOMAIN,
+                SERVICE_GET_ENERGY_HISTORY,
+                {
+                    "device_id": appliance_dev.id,
+                    "start_date": "2026-01-05",
+                    "end_date": "2026-01-03",
+                },
+                blocking=True,
+                return_response=True,
+            )
+        self.assertEqual(order_err.exception.translation_key, "energy_history_invalid_range")
 
         # Range exceeding 366 inclusive days is rejected; exactly 366 is allowed.
         too_early = date(2026, 1, 9) - timedelta(days=366)
@@ -611,7 +840,7 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
             )
 
         exact_start = date(2026, 1, 9) - timedelta(days=365)
-        await self.hass.services.async_call(
+        exact = await self.hass.services.async_call(
             DOMAIN,
             SERVICE_GET_ENERGY_HISTORY,
             {
@@ -622,8 +851,29 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
             blocking=True,
             return_response=True,
         )
+        self.assertEqual(len(exact["days"]) + len(exact["missing_days"]), 366)
 
-        # API failures raise a translated error without leaking cloud details.
+        # Non-JSON HTTP 200 is classified as decode failure rather than HTTP 200.
+        base_err = cloud_response_error(200)
+        self.api.async_get_daily_consumption_range.side_effect = ContentTypeError(
+            base_err.request_info, (), status=200, message=CLOUD_ERROR_MARKER
+        )
+        with (
+            self.assertLogs(f"custom_components.{DOMAIN}", "WARNING") as logs,
+            self.assertRaises(HomeAssistantError),
+        ):
+            await self.hass.services.async_call(
+                DOMAIN,
+                SERVICE_GET_ENERGY_HISTORY,
+                {"device_id": appliance_dev.id, "start_date": "2026-01-08"},
+                blocking=True,
+                return_response=True,
+            )
+        log_output = "\n".join(logs.output)
+        self.assertIn("Could not decode energy history response as JSON", log_output)
+        self.assertNotIn(CLOUD_ERROR_MARKER, log_output)
+
+        # HTTP 503 redacts cloud details and appliance ID.
         self.api.async_get_daily_consumption_range.side_effect = cloud_response_error(503)
         with (
             self.assertLogs(f"custom_components.{DOMAIN}", "WARNING") as logs,
@@ -639,7 +889,7 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         self.assertNotIn(CLOUD_ERROR_MARKER, "\n".join(logs.output))
         self.assertNotIn(APPLIANCE_ID, "\n".join(logs.output))
 
-        # HTTP 401 starts reauthentication without leaking cloud details.
+        # HTTP 401 starts reauthentication without leaking cloud details or appliance ID.
         self.api.async_get_daily_consumption_range.side_effect = cloud_response_error(401)
         with (
             patch.object(entry, "async_start_reauth") as start_reauth,
@@ -654,9 +904,11 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
                 return_response=True,
             )
         start_reauth.assert_called_once_with(self.hass)
-        self.assertNotIn(CLOUD_ERROR_MARKER, "\n".join(logs.output))
+        log_output = "\n".join(logs.output)
+        self.assertNotIn(CLOUD_ERROR_MARKER, log_output)
+        self.assertNotIn(APPLIANCE_ID, log_output)
 
-    async def test_unknown_source_without_history_reports_unknown(self) -> None:
+    async def test_missing_producer_stats_keeps_appliance_sensors(self) -> None:
         """An appliance record with no producer stats leaves existing sensors intact."""
         empty = {"data": [{"timeStamp": "2026-01-10T10:00:00+00:00", "heatingEnergyConsumed": 3.0}]}
         self.api.async_get_daily_consumption.return_value = empty
@@ -673,5 +925,4 @@ class PerSourceEnergyIntegrationTest(HomeAssistantTestCase):
         ent_reg.async_update_entity(appliance_ch, disabled_by=None)
         await self.hass.config_entries.async_reload(entry.entry_id)
         await self.hass.async_block_till_done()
-        self.assertNotEqual(self.hass.states.get(appliance_ch).state, STATE_UNKNOWN)
         self.assertEqual(self.hass.states.get(appliance_ch).state, "3.0")
