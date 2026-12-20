@@ -50,6 +50,16 @@ FAILURE_LIMIT = 3
 _UNSUPPORTED_CURVE_STATUSES = frozenset({404, 405, 501})
 
 
+def _iso_date_or_none(raw: object) -> str | None:
+    """Return an ISO date for non-empty non-year-1 timestamps."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    parsed = dt_util.parse_datetime(raw)
+    if parsed is None or parsed.year == 1:
+        return None
+    return parsed.date().isoformat()
+
+
 @contextmanager
 def _optional_read(name: str):
     """Isolate failures of an optional read, allowing authentication errors through."""
@@ -224,6 +234,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self.on_producer_ids_changed: (
             Callable[[dict[str, dict[str, str]]], Awaitable[bool]] | None
         ) = None
+        self.on_holiday_zone_command: Callable[[str], Awaitable[None]] | None = None
         self.hot_water_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.heating_curve_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.activity_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -234,6 +245,8 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self._heating_curves: dict[str, _HeatingCurveState] = defaultdict(_HeatingCurveState)
         self._preheat_written: dict[str, tuple[bool, float, int]] = {}
         self._preheat_write_seq = 0
+        self._holiday_dates_written: dict[str, tuple[str | None, str | None, float, int]] = {}
+        self._holiday_write_seq = 0
         self._consecutive_failures = 0
 
     async def _async_update_data(self):
@@ -386,9 +399,33 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         preheat["enabled"] = enabled
         climate_zone["preHeat"] = preheat
 
+    def _apply_holiday_dates_overlay(self, appliance: dict, poll_started_seq: int) -> None:
+        """Keep recently written holiday dates until the dashboard catches up or expires."""
+        appliance_id = appliance["applianceId"]
+        written = self._holiday_dates_written.get(appliance_id)
+        if written is None:
+            return
+        start_iso, end_iso, written_at, written_seq = written
+        raw = appliance.get("holidaySchedule")
+        schedule = dict(raw) if isinstance(raw, dict) else {}
+        reported_start = _iso_date_or_none(schedule.get("startTime"))
+        reported_end = _iso_date_or_none(schedule.get("endTime"))
+        settling = monotonic() - written_at < PREHEAT_SETTLE_SECONDS
+        if (
+            reported_start == start_iso
+            and reported_end == end_iso
+            and poll_started_seq >= written_seq
+        ) or not settling:
+            del self._holiday_dates_written[appliance_id]
+            return
+        schedule["startTime"] = f"{start_iso}T00:00:00Z" if start_iso else "0001-01-01T00:00:00Z"
+        schedule["endTime"] = f"{end_iso}T00:00:00Z" if end_iso else "0001-01-01T00:00:00Z"
+        appliance["holidaySchedule"] = schedule
+
     async def _async_poll_and_prepare_data(self):
         """Prepare all required data before optional reads and publishing the snapshot."""
         poll_started_seq = self._preheat_write_seq
+        holiday_started_seq = self._holiday_write_seq
         dashboard = await self.api.async_get_dashboard()
         appliances = [{**appliance} for appliance in dashboard["appliances"]]
         _LOGGER.debug("Dashboard appliance count is %s", len(appliances))
@@ -476,6 +513,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
 
         # Wait for the complete snapshot and persistence before committing state.
         for appliance in appliances:
+            self._apply_holiday_dates_overlay(appliance, holiday_started_seq)
             for climate_zone in appliance["climateZones"]:
                 self._apply_preheat_overlay(climate_zone, poll_started_seq)
         device_info = self.device_info.copy()
@@ -781,6 +819,37 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                 preheat["enabled"] = enabled
                 zone["preHeat"] = preheat
         self.async_update_listeners()
+
+    def record_holiday_dates_write(
+        self, appliance_id: str, start_date: date | None, end_date: date | None
+    ) -> None:
+        """Retain recently written holiday dates while the cloud updates."""
+        start_iso = start_date.isoformat() if start_date is not None else None
+        end_iso = end_date.isoformat() if end_date is not None else None
+        self._holiday_write_seq += 1
+        self._holiday_dates_written[appliance_id] = (
+            start_iso,
+            end_iso,
+            monotonic(),
+            self._holiday_write_seq,
+        )
+        appliance = self.items.get(appliance_id)
+        if isinstance(appliance, dict):
+            raw = appliance.get("holidaySchedule")
+            schedule = dict(raw) if isinstance(raw, dict) else {}
+            schedule["startTime"] = (
+                f"{start_iso}T00:00:00Z" if start_iso else "0001-01-01T00:00:00Z"
+            )
+            schedule["endTime"] = (
+                f"{end_iso}T00:00:00Z" if end_iso else "0001-01-01T00:00:00Z"
+            )
+            appliance["holidaySchedule"] = schedule
+        self.async_update_listeners()
+
+    async def async_preserve_holiday_zone(self, zone_id: str) -> None:
+        """Give an explicit Home Assistant command priority over holiday recovery."""
+        if self.on_holiday_zone_command is not None:
+            await self.on_holiday_zone_command(zone_id)
 
     def get_schedule(self, zone_id: str, program: int | None) -> dict[str, list[dict]] | None:
         """Return the week of a zone's program, or None if that program was not read."""

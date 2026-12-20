@@ -164,6 +164,7 @@ class RemehaHomeWaterHeaterEntity(CoordinatorEntity, WaterHeaterEntity):
                 },
             )
         remeha_mode, endpoint = OPERATION_TO_REMEHA_MODE[operation_mode]
+        await self.coordinator.async_preserve_holiday_zone(self.hot_water_zone_id)
         await self._async_write(
             {"dhwZoneMode": remeha_mode},
             self.api.async_set_hot_water_mode(self.hot_water_zone_id, endpoint),

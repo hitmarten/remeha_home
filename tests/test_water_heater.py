@@ -370,5 +370,6 @@ class TranslationTest(TestCase):
                     self.assertTrue(services[svc_key]["name"])
                     self.assertTrue(services[svc_key]["description"])
                     self.assertEqual(
-                        set(services[svc_key]["fields"]), set(expected_svc["fields"])
+                        set(services[svc_key].get("fields", {})),
+                        set(expected_svc.get("fields", {})),
                     )

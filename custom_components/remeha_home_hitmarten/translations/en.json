@@ -99,6 +99,15 @@
         },
         "value_not_multiple_of_step": {
             "message": "Choose a value aligned with steps of {step}."
+        },
+        "holiday_invalid_range": {
+            "message": "The holiday end date must be after the start date."
+        },
+        "holiday_end_in_past": {
+            "message": "The holiday end date must be after today."
+        },
+        "holiday_request_failed": {
+            "message": "Could not update the holiday schedule in Remeha Home."
         }
     },
     "services": {
@@ -133,6 +142,24 @@
                     "description": "Last local calendar date to include. Dates after the latest completed day are shortened to it."
                 }
             }
+        },
+        "set_holiday_mode": {
+            "name": "Set holiday mode",
+            "description": "Schedule a whole-day holiday period on the appliance. The end date is the day you return.",
+            "fields": {
+                "start_date": {
+                    "name": "Start date",
+                    "description": "First day of the holiday."
+                },
+                "end_date": {
+                    "name": "End date",
+                    "description": "Return day (the holiday ends at midnight UTC before this date)."
+                }
+            }
+        },
+        "cancel_holiday_mode": {
+            "name": "Cancel holiday mode",
+            "description": "Stop an active holiday or remove a scheduled one."
         }
     }
 }

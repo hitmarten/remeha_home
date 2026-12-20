@@ -257,6 +257,25 @@ Request:
 }
 ```
 
+## POST `/appliances/{appliance_id}/holidayschedule`
+Schedule or cancel a whole-day holiday period on an appliance. The API keeps whole days only, and `holidayModeEndTime` is the return day (the holiday ends at midnight UTC before that date).
+
+Request (schedule):
+```json
+{
+  "holidayModeStartTime": "2026-07-01T00:00:00Z",
+  "holidayModeEndTime": "2026-07-10T00:00:00Z"
+}
+```
+
+Cancelling posts the year-1 timestamps because there is no separate cancel endpoint and the API enforces `start < end`:
+```json
+{
+  "holidayModeStartTime": "0001-01-01T00:00:00Z",
+  "holidayModeEndTime": "0001-01-01T00:00:01Z"
+}
+```
+
 ## GET `/hot-water-zones/{hot_water_zone_id}/time-programs/{time_program_id}`
 Get the switching points of a hot water time program. `comfortActive` selects the Comfort setpoint when true and Eco when false.
 

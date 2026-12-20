@@ -248,6 +248,7 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
                         "maximum": str(self.max_temp),
                     },
                 )
+            await self.coordinator.async_preserve_holiday_zone(self.climate_zone_id)
             await self.api.async_set_temporary_override(
                 self.climate_zone_id, temperature, dt_util.utcnow() + duration
             )
@@ -258,10 +259,12 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
             _LOGGER.debug("Setting temperature to %f", temperature)
             if self.hvac_mode == HVACMode.AUTO:
+                await self.coordinator.async_preserve_holiday_zone(self.climate_zone_id)
                 await self.api.async_set_temporary_override(
                     self.climate_zone_id, temperature
                 )
             elif self.hvac_mode in (HVACMode.HEAT, HVACMode.HEAT_COOL):
+                await self.coordinator.async_preserve_holiday_zone(self.climate_zone_id)
                 await self.api.async_set_manual(self.climate_zone_id, temperature)
             elif self.hvac_mode == HVACMode.OFF:
                 return
@@ -280,6 +283,7 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         if hvac_mode not in self.hvac_modes:
             raise NotImplementedError()
 
+        await self.coordinator.async_preserve_holiday_zone(self.climate_zone_id)
         # A poll may replace this zone while the write is in flight.
         zone = self._data
         previous_mode = zone["zoneMode"]
@@ -324,6 +328,7 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         previous_mode = zone["zoneMode"]
         previous_program = zone["activeHeatingClimateTimeProgramNumber"]
         needs_schedule = self.hvac_mode != HVACMode.AUTO
+        await self.coordinator.async_preserve_holiday_zone(self.climate_zone_id)
 
         zone["zoneMode"] = HVAC_MODE_TO_REMEHA_MODE[HVACMode.AUTO]
         zone["activeHeatingClimateTimeProgramNumber"] = target_program
