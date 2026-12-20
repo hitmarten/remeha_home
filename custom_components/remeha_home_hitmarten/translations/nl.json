@@ -92,6 +92,9 @@
         },
         "preheat_unavailable": {
             "message": "Voorverwarmen kan nu niet worden gewijzigd omdat Remeha niet voor elke klimaatzone de instelling heeft doorgegeven."
+        },
+        "value_not_multiple_of_step": {
+            "message": "Kies een waarde in stappen van {step}."
         }
     },
     "services": {

@@ -92,6 +92,9 @@
         },
         "preheat_unavailable": {
             "message": "Le préchauffage ne peut pas être modifié car Remeha n'a pas fourni le réglage de chaque zone."
+        },
+        "value_not_multiple_of_step": {
+            "message": "Choisissez une valeur alignée sur des paliers de {step}."
         }
     },
     "services": {

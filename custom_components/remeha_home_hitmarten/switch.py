@@ -57,7 +57,7 @@ async def async_setup_entry(
     def _add_preheat_switches() -> None:
         new_switches = []
         for appliance in (coordinator.data or {}).get("appliances", []):
-            if not appliance.get("capabilityPreHeat"):
+            if appliance.get("capabilityPreHeat") is not True:
                 continue
             appliance_id = appliance["applianceId"]
             for climate_zone in appliance["climateZones"]:
@@ -247,13 +247,31 @@ class RemehaHomePreheatSwitch(RemehaHomeSwitch):
         preheat = data.get("preHeat")
         return preheat if isinstance(preheat, dict) else None
 
+    def _preheat_payload(self) -> dict[str, bool] | None:
+        """Build the full appliance-wide preheat map when every zone is known."""
+        appliance = next(
+            (
+                item
+                for item in (self.coordinator.data or {}).get("appliances", [])
+                if item["applianceId"] == self.appliance_id
+            ),
+            None,
+        )
+        if appliance is None or appliance.get("capabilityPreHeat") is not True:
+            return None
+        payload: dict[str, bool] = {}
+        for zone in appliance["climateZones"]:
+            zone_id = zone["climateZoneId"]
+            current = self.coordinator.get_preheat_value(zone_id)
+            if current is None:
+                return None
+            payload[zone_id] = current
+        return payload if self.zone_id in payload else None
+
     @property
     def available(self) -> bool:
-        """Require a confirmed boolean preheat state for this zone."""
-        return (
-            super().available
-            and self.coordinator.get_preheat_value(self.zone_id) is not None
-        )
+        """Require capability, zone presence, and confirmed boolean sibling states."""
+        return super().available and self._preheat_payload() is not None
 
     @property
     def is_on(self) -> bool | None:
@@ -269,38 +287,17 @@ class RemehaHomePreheatSwitch(RemehaHomeSwitch):
     async def _async_set_enabled(self, enabled: bool) -> None:
         """Serialize appliance-wide preheat writes and retain confirmed values."""
         async with self.coordinator.preheat_locks[self.appliance_id]:
-            appliance = next(
-                (
-                    item
-                    for item in (self.coordinator.data or {}).get("appliances", [])
-                    if item["applianceId"] == self.appliance_id
-                ),
-                None,
-            )
+            payload = self._preheat_payload()
             if (
-                not super().available
-                or appliance is None
-                or not appliance.get("capabilityPreHeat")
+                not self.coordinator.has_fresh_dashboard()
+                or payload is None
             ):
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="preheat_unavailable"
-                )
-            payload: dict[str, bool] = {}
-            for zone in appliance["climateZones"]:
-                zone_id = zone["climateZoneId"]
-                current = self.coordinator.get_preheat_value(zone_id)
-                if current is None:
-                    raise HomeAssistantError(
-                        translation_domain=DOMAIN, translation_key="preheat_unavailable"
-                    )
-                payload[zone_id] = current
-            if self.zone_id not in payload:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN, translation_key="preheat_unavailable"
                 )
             payload[self.zone_id] = enabled
             await self.api.async_set_pre_heat(self.appliance_id, payload)
-            self.coordinator.record_preheat_write(self.zone_id, enabled)
+            self.coordinator.record_preheat_write(payload)
 
     async def async_turn_on(self, **kwargs) -> None:
         """Turn preheat on for this climate zone."""

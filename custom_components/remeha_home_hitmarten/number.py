@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from math import isfinite
 
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
@@ -19,11 +20,53 @@ from .const import DOMAIN
 from .coordinator import RemehaHomeUpdateCoordinator
 
 
-def _valid_number(value) -> float | None:
+def _valid_number(value: object) -> float | None:
     """Return a finite float, rejecting booleans and non-numeric values."""
     if isinstance(value, int | float) and not isinstance(value, bool) and isfinite(value):
         return float(value)
     return None
+
+
+def _align_to_step(value: float, minimum: float, step: float) -> float | None:
+    """Snap tiny float-step noise to an exact step, or return None if off-step."""
+    try:
+        dec_val = Decimal(str(value))
+        dec_min = Decimal(str(minimum))
+        dec_step = Decimal(str(step))
+        steps = round((dec_val - dec_min) / dec_step)
+        snapped = dec_min + steps * dec_step
+    except (InvalidOperation, ZeroDivisionError, OverflowError):
+        return None
+    if abs(snapped - dec_val) > Decimal("1e-6"):
+        return None
+    result = float(snapped)
+    return result if isfinite(result) else None
+
+
+def _validate_value(
+    value: object,
+    minimum: float,
+    maximum: float,
+    step: float,
+    range_error_key: str,
+    placeholders: dict[str, str],
+) -> float:
+    """Reject non-finite, bool, out-of-range, and off-step numeric writes."""
+    numeric = _valid_number(value)
+    if numeric is None or numeric < minimum or numeric > maximum:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key=range_error_key,
+            translation_placeholders=placeholders,
+        )
+    aligned = _align_to_step(numeric, minimum, step)
+    if aligned is None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="value_not_multiple_of_step",
+            translation_placeholders={"step": str(step)},
+        )
+    return aligned
 
 
 @dataclass(frozen=True)
@@ -91,6 +134,26 @@ def _zone_temp_limits(zone: dict | None) -> tuple[float, float] | None:
     return minimum, maximum
 
 
+def _valid_heating_activities(entries: list[dict] | None) -> list[dict] | None:
+    """Return Heating entries only when all are complete and uniquely numbered."""
+    if not entries:
+        return None
+    heating = [
+        item for item in entries if isinstance(item, dict) and item.get("type") == "Heating"
+    ]
+    if not heating:
+        return None
+    seen: set[int] = set()
+    for item in heating:
+        number = item.get("activityNumber")
+        if isinstance(number, bool) or not isinstance(number, int) or number in seen:
+            return None
+        if _valid_number(item.get("temperature")) is None:
+            return None
+        seen.add(number)
+    return heating
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -116,19 +179,14 @@ async def async_setup_entry(
 
                 if _zone_temp_limits(zone) is None:
                     continue
-                activities = coordinator.get_activities(zone_id) or []
-                for activity in activities:
-                    if activity.get("type") != "Heating":
-                        continue
-                    number = activity.get("activityNumber")
+                heating = _valid_heating_activities(coordinator.get_activities(zone_id))
+                if heating is None:
+                    continue
+                for activity in heating:
                     name = activity.get("name")
-                    if (
-                        isinstance(number, bool)
-                        or not isinstance(number, int)
-                        or not isinstance(name, str)
-                        or not name.strip()
-                    ):
+                    if not isinstance(name, str) or not name.strip():
                         continue
+                    number = activity["activityNumber"]
                     ident = (zone_id, f"activity_{number}_temperature")
                     if ident not in added:
                         added.add(ident)
@@ -211,27 +269,29 @@ class RemehaHomeHeatingCurveNumber(CoordinatorEntity, NumberEntity):
         async with self.coordinator.heating_curve_locks[self.climate_zone_id]:
             data = self._curve
             limits = _curve_limits(data, self._param)
-            if not super().available or limits is None:
+            if not super().available or data is None or limits is None:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN, translation_key="heating_curve_unavailable"
                 )
-            rounded = round(float(value), 2)
-            minimum, maximum, _ = limits
-            if rounded < minimum or rounded > maximum:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="heating_curve_out_of_range",
-                    translation_placeholders={
-                        "min_value": str(minimum),
-                        "max_value": str(maximum),
-                    },
+            slope = _valid_number(data.get("slope"))
+            base = _valid_number(data.get("baseSetpoint"))
+            if slope is None or base is None:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="heating_curve_unavailable"
                 )
-            slope = _valid_number(data["slope"])
-            base = _valid_number(data["baseSetpoint"])
+            minimum, maximum, step = limits
+            validated = _validate_value(
+                value,
+                minimum,
+                maximum,
+                step,
+                "heating_curve_out_of_range",
+                {"min_value": str(minimum), "max_value": str(maximum)},
+            )
             if self._param.value_key == "slope":
-                slope = rounded
+                slope = validated
             else:
-                base = rounded
+                base = validated
             await self.api.async_set_heating_curve(self.climate_zone_id, slope, base)
             self.coordinator.record_heating_curve_write(self.climate_zone_id, slope, base)
 
@@ -265,21 +325,13 @@ class RemehaHomeActivityNumber(CoordinatorEntity, NumberEntity):
         self._attr_name = f"{activity_name} Temperature"
 
     def _heating_activities(self) -> list[dict] | None:
-        """Return all Heating activities only when every entry has a valid temperature."""
-        entries = self.coordinator.get_activities(self.climate_zone_id)
-        if not entries:
+        """Return all Heating activities only when complete and uniquely numbered."""
+        heating = _valid_heating_activities(
+            self.coordinator.get_activities(self.climate_zone_id)
+        )
+        if heating is None:
             return None
-        heating = [item for item in entries if item.get("type") == "Heating"]
-        if not heating:
-            return None
-        if not any(item.get("activityNumber") == self.activity_number for item in heating):
-            return None
-        if not all(
-            isinstance(item.get("activityNumber"), int)
-            and not isinstance(item.get("activityNumber"), bool)
-            and _valid_number(item.get("temperature")) is not None
-            for item in heating
-        ):
+        if not any(item["activityNumber"] == self.activity_number for item in heating):
             return None
         return heating
 
@@ -335,26 +387,30 @@ class RemehaHomeActivityNumber(CoordinatorEntity, NumberEntity):
                     translation_domain=DOMAIN, translation_key="activities_unavailable"
                 )
             minimum, maximum = limits
-            rounded = round(float(value), 1)
-            if rounded < minimum or rounded > maximum:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="activity_temperature_out_of_range",
-                    translation_placeholders={
-                        "min_temp": str(minimum),
-                        "max_temp": str(maximum),
-                    },
+            validated = _validate_value(
+                value,
+                minimum,
+                maximum,
+                PRECISION_HALVES,
+                "activity_temperature_out_of_range",
+                {"min_temp": str(minimum), "max_temp": str(maximum)},
+            )
+            payload: list[dict[str, int | float]] = []
+            for item in heating:
+                current = _valid_number(item.get("temperature"))
+                if current is None:
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN, translation_key="activities_unavailable"
+                    )
+                payload.append(
+                    {
+                        "activityNumber": item["activityNumber"],
+                        "temperature": (
+                            validated
+                            if item["activityNumber"] == self.activity_number
+                            else current
+                        ),
+                    }
                 )
-            payload = [
-                {
-                    "activityNumber": item["activityNumber"],
-                    "temperature": (
-                        rounded
-                        if item["activityNumber"] == self.activity_number
-                        else _valid_number(item["temperature"])
-                    ),
-                }
-                for item in heating
-            ]
             await self.api.async_set_heating_activities(self.climate_zone_id, payload)
             self.coordinator.record_heating_activities_write(self.climate_zone_id, payload)

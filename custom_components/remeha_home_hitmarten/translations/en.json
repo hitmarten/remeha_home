@@ -96,6 +96,9 @@
         },
         "preheat_unavailable": {
             "message": "Preheat can't be changed right now because Remeha didn't report every climate zone's preheat setting."
+        },
+        "value_not_multiple_of_step": {
+            "message": "Choose a value aligned with steps of {step}."
         }
     },
     "services": {

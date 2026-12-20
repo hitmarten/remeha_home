@@ -28,7 +28,10 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import entity_registry
 
 from custom_components.remeha_home_hitmarten.const import DOMAIN
-from custom_components.remeha_home_hitmarten.coordinator import PREHEAT_SETTLE_SECONDS
+from custom_components.remeha_home_hitmarten.coordinator import (
+    PREHEAT_SETTLE_SECONDS,
+    SCHEDULE_INTERVAL_SECONDS,
+)
 from remeha_fixtures import (
     CLOUD_ERROR_MARKER,
     HomeAssistantTestCase,
@@ -70,6 +73,9 @@ class HeatingControlsTestCase(HomeAssistantTestCase):
         return self.registry.async_get_entity_id(
             platform, DOMAIN, f"{DOMAIN}_{zone_id}_{key}"
         )
+
+    def _number_entity(self, entity_id: str):
+        return self.hass.data["entity_components"]["number"].get_entity(entity_id)
 
     async def _set_number(self, entity_id: str, value: float) -> None:
         await self.hass.services.async_call(
@@ -124,21 +130,37 @@ class HeatingCurveTest(HeatingControlsTestCase):
         await self._setup()
         slope_id = self._entity_id("number", "heating_curve_slope")
         base_id = self._entity_id("number", "heating_curve_base_setpoint")
+        slope_entity = self._number_entity(slope_id)
         self.assertEqual(self.hass.states.get(slope_id).state, "1.2")
         self.assertEqual(self.hass.states.get(base_id).state, "20.0")
 
-        # Out-of-range direct write is rejected without calling the API.
-        with self.assertRaises(ServiceValidationError) as out_of_range:
-            slope_entity = self.hass.data["entity_components"]["number"].get_entity(slope_id)
-            await slope_entity.async_set_native_value(5.0)
-        self.assertEqual(out_of_range.exception.translation_key, "heating_curve_out_of_range")
+        # Out-of-range, NaN, inf, bool, and off-step writes are rejected without calling API.
+        for bad_val, expected_key in (
+            (5.0, "heating_curve_out_of_range"),
+            (float("nan"), "heating_curve_out_of_range"),
+            (float("inf"), "heating_curve_out_of_range"),
+            (True, "heating_curve_out_of_range"),
+            (1.25, "value_not_multiple_of_step"),
+        ):
+            with self.subTest(bad_val=bad_val), self.assertRaises(ServiceValidationError) as err:
+                await slope_entity.async_set_native_value(bad_val)
+            self.assertEqual(err.exception.translation_key, expected_key)
         self.api.async_set_heating_curve.assert_not_awaited()
+
+        # Fine steps (< 0.01) keep full precision without rounding to 2 decimals.
+        fine = deepcopy(self.curve)
+        fine.update(slope=0.125, minimumSlope=0.125, incrementSlope=0.005)
+        self.api.async_get_heating_curve.return_value = fine
+        self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
+        await self.coordinator.async_refresh()
+        await slope_entity.async_set_native_value(0.135)
+        self.api.async_set_heating_curve.assert_awaited_once_with(ZONE_ID, 0.135, 20.0)
 
         # Next poll drops maximumSlope -> slope goes unavailable and direct write fails safely.
         broken = deepcopy(self.curve)
         del broken["maximumSlope"]
         self.api.async_get_heating_curve.return_value = broken
-        self.clock.return_value += 900
+        self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
         await self.coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(slope_id).state, STATE_UNAVAILABLE)
         self.assertEqual(self.hass.states.get(base_id).state, "20.0")
@@ -147,14 +169,15 @@ class HeatingCurveTest(HeatingControlsTestCase):
         self.assertEqual(unavailable.exception.translation_key, "heating_curve_unavailable")
 
     async def test_consecutive_writes_stale_reads_and_rejection(self) -> None:
-        """Retain confirmed writes across stale polls, in-flight reads, and rejections."""
+        """Retain confirmed writes across stale polls, same-tick reads, 401, and rejections."""
         await self._setup()
         slope_id = self._entity_id("number", "heating_curve_slope")
         base_id = self._entity_id("number", "heating_curve_base_setpoint")
-        # Cloud keeps answering with the old values.
         self.api.async_get_heating_curve.return_value = deepcopy(self.curve)
 
         await self._set_number(slope_id, 1.5)
+        # Stale poll right between consecutive writes must keep slope 1.5.
+        await self.coordinator.async_refresh()
         await self._set_number(base_id, 22.0)
         self.assertEqual(
             self.api.async_set_heating_curve.await_args_list[0].args,
@@ -179,14 +202,25 @@ class HeatingCurveTest(HeatingControlsTestCase):
             (ZONE_ID, 1.5, 23.0),
         )
 
-        # In-flight GET started before a write completes must be discarded.
-        async def stale_get_while_writing(zone_id: str) -> dict:
-            self.clock.return_value += 1.0
+        # Same-tick in-flight GET started before a write completes must be discarded.
+        async def stale_get_same_tick(zone_id: str) -> dict:
             await self._set_number(slope_id, 1.8)
             return deepcopy(self.curve)
 
-        self.clock.return_value += 900.0
-        self.api.async_get_heating_curve.side_effect = stale_get_while_writing
+        self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
+        self.api.async_get_heating_curve.side_effect = stale_get_same_tick
+        await self.coordinator.async_refresh()
+        self.assertEqual(self.hass.states.get(slope_id).state, "1.8")
+        self.assertEqual(self.hass.states.get(base_id).state, "23.0")
+
+        # Post-401 reauth poll inside the settle window keeps confirmed values.
+        self.clock.return_value += 60.0
+        self.coordinator._heating_curves[ZONE_ID].last_attempt = None
+        self.api.async_get_heating_curve.side_effect = cloud_response_error(401)
+        with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "ERROR"):
+            await self.coordinator.async_refresh()
+        self.api.async_get_heating_curve.side_effect = None
+        self.api.async_get_heating_curve.return_value = deepcopy(self.curve)
         await self.coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(slope_id).state, "1.8")
         self.assertEqual(self.hass.states.get(base_id).state, "23.0")
@@ -216,55 +250,69 @@ class HeatingCurveTest(HeatingControlsTestCase):
         await asyncio.gather(first, second)
         self.assertEqual(calls, [(1.6, 20.0), (1.6, 21.5)])
 
-    async def test_unsupported_404_vs_auth_401_and_transient_503(self) -> None:
-        """404 stops polling quietly; 401 triggers reauth; 503 retries later."""
-        self.api.async_get_heating_curve.side_effect = cloud_response_error(404)
-        with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "DEBUG") as logs:
-            await self._setup()
-        self.assertEqual(self.api.async_get_heating_curve.await_count, 1)
-        self.assertNotIn(ZONE_ID, "\n".join(logs.output))
-        self.assertNotIn(CLOUD_ERROR_MARKER, "\n".join(logs.output))
-        self.clock.return_value += 900
-        await self.coordinator.async_refresh()
-        self.assertEqual(self.api.async_get_heating_curve.await_count, 1)
+    async def test_unsupported_statuses_vs_retryable_and_401(self) -> None:
+        """404/405/501 stop polling quietly; 400/403/429/503/non-dict retry; 401 reauths."""
+        for status in (404, 405, 501):
+            with self.subTest(unsupported_status=status):
+                self.api.async_get_heating_curve.reset_mock()
+                self.api.async_get_heating_curve.side_effect = cloud_response_error(status)
+                with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "DEBUG") as logs:
+                    entry = await self._setup()
+                self.assertEqual(self.api.async_get_heating_curve.await_count, 1)
+                self.assertNotIn(ZONE_ID, "\n".join(logs.output))
+                self.assertNotIn(CLOUD_ERROR_MARKER, "\n".join(logs.output))
+                self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
+                await self.coordinator.async_refresh()
+                self.assertEqual(self.api.async_get_heating_curve.await_count, 1)
+                await self.hass.config_entries.async_remove(entry.entry_id)
+                await self.hass.async_block_till_done()
 
-        # Fresh coordinator: HTTP 401 propagates as ConfigEntryAuthFailed.
-        self.coordinator._heating_curves.clear()
+        self.api.async_get_heating_curve.side_effect = cloud_response_error(400)
+        with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "WARNING"):
+            await self._setup()
+        for status in (403, 429, 503):
+            self.api.async_get_heating_curve.side_effect = cloud_response_error(status)
+            self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
+            with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "WARNING"):
+                await self.coordinator.async_refresh()
+            self.assertTrue(self.coordinator.last_update_success)
+
+        # Non-dict response logs warning and leaves zone retryable.
+        self.api.async_get_heating_curve.side_effect = None
+        self.api.async_get_heating_curve.return_value = ["unexpected"]
+        self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
+        with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "WARNING"):
+            await self.coordinator.async_refresh()
+
+        self.api.async_get_heating_curve.return_value = deepcopy(self.curve)
+        self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
+        await self.coordinator.async_refresh()
+        await self.hass.async_block_till_done()
+        self.assertIsNotNone(self._entity_id("number", "heating_curve_slope"))
+
+        # HTTP 401 propagates as ConfigEntryAuthFailed.
         self.api.async_get_heating_curve.side_effect = cloud_response_error(401)
+        self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
         with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "ERROR"):
             await self.coordinator.async_refresh()
         self.assertFalse(self.coordinator.last_update_success)
         self.assertIsInstance(self.coordinator.last_exception, ConfigEntryAuthFailed)
-
-        # Transient 503 does not mark unsupported and retries after 15 minutes.
-        self.coordinator._heating_curves.clear()
-        self.api.async_get_heating_curve.side_effect = cloud_response_error(503)
-        self.clock.return_value += 900
-        with self.assertLogs(f"custom_components.{DOMAIN}.coordinator", "WARNING"):
-            await self.coordinator.async_refresh()
-        self.assertTrue(self.coordinator.last_update_success)
-        self.api.async_get_heating_curve.side_effect = None
-        self.api.async_get_heating_curve.return_value = deepcopy(self.curve)
-        self.clock.return_value += 900
-        await self.coordinator.async_refresh()
-        await self.hass.async_block_till_done()
-        self.assertIsNotNone(self._entity_id("number", "heating_curve_slope"))
 
 
 class ActivityTemperaturesTest(HeatingControlsTestCase):
     """Test heating activity temperature numbers and cooling preservation."""
 
     async def test_consecutive_writes_keep_first_and_preserve_cooling(self) -> None:
-        """Retain written heating temperatures across stale reads without altering cooling."""
+        """Retain written heating temperatures across stale reads and empty mid-write GET."""
         await self._setup()
         home_id = self._entity_id("number", "activity_1_temperature")
         sleep_id = self._entity_id("number", "activity_2_temperature")
         self.assertEqual(self.hass.states.get(home_id).state, "20.0")
         self.assertEqual(self.hass.states.get(sleep_id).state, "17.0")
-        # Cloud keeps returning original activities.
         self.api.async_get_activities.return_value = load_fixture("schedules.json")["activities"]
 
         await self._set_number(home_id, 21.5)
+        await self.coordinator.async_refresh()
         await self._set_number(sleep_id, 18.0)
 
         first, second = (
@@ -289,30 +337,100 @@ class ActivityTemperaturesTest(HeatingControlsTestCase):
             for item in self.coordinator.get_activities(ZONE_ID)
             if item.get("type") == "Cooling"
         ]
-        self.assertEqual(cooling, [{"activityNumber": 1, "type": "Cooling", "name": "Home", "temperature": 26.0}])
+        self.assertEqual(
+            cooling,
+            [{"activityNumber": 1, "type": "Cooling", "name": "Home", "temperature": 26.0}],
+        )
 
-        # Rejected write leaves confirmed temperatures intact.
+        # Rejected write leaves confirmed temperatures intact for subsequent writes.
         self.api.async_set_heating_activities.side_effect = cloud_response_error(500)
         with self.assertRaises(ClientResponseError):
             await self._set_number(home_id, 24.0)
         self.assertEqual(self.hass.states.get(home_id).state, "21.5")
-
-        # In-flight stale GET started before a write completes is discarded.
         self.api.async_set_heating_activities.side_effect = None
+        await self._set_number(sleep_id, 18.5)
+        self.assertEqual(
+            self.api.async_set_heating_activities.await_args_list[-1].args[1],
+            [
+                {"activityNumber": 1, "temperature": 21.5},
+                {"activityNumber": 2, "temperature": 18.5},
+            ],
+        )
 
-        async def stale_activities_while_writing(zone_id: str) -> list[dict]:
-            self.clock.return_value += 1.0
+        # Same-tick in-flight GET returning [] while a PUT runs must not wipe the write.
+        async def empty_activities_while_writing(zone_id: str) -> list[dict]:
             await self._set_number(home_id, 22.0)
-            return load_fixture("schedules.json")["activities"]
+            return []
 
-        self.clock.return_value += 900.0
-        self.api.async_get_activities.side_effect = stale_activities_while_writing
+        self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
+        self.api.async_get_activities.side_effect = empty_activities_while_writing
         await self.coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(home_id).state, "22.0")
-        self.assertEqual(self.hass.states.get(sleep_id).state, "18.0")
+        self.assertEqual(self.hass.states.get(sleep_id).state, "18.5")
+
+    async def test_concurrent_activity_writes_are_serialized(self) -> None:
+        """Overlapping activity writes serialize on activity_locks per zone."""
+        await self._setup()
+        home_id = self._entity_id("number", "activity_1_temperature")
+        sleep_id = self._entity_id("number", "activity_2_temperature")
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        payloads = []
+
+        async def slow_put(zone_id: str, activities: list[dict]) -> None:
+            payloads.append(deepcopy(activities))
+            if len(payloads) == 1:
+                entered.set()
+                await release.wait()
+
+        self.api.async_set_heating_activities.side_effect = slow_put
+        first = asyncio.create_task(self._set_number(home_id, 21.0))
+        await entered.wait()
+        second = asyncio.create_task(self._set_number(sleep_id, 18.0))
+        await asyncio.sleep(0)
+        self.assertEqual(len(payloads), 1)
+        release.set()
+        await asyncio.gather(first, second)
+        self.assertEqual(
+            payloads,
+            [
+                [
+                    {"activityNumber": 1, "temperature": 21.0},
+                    {"activityNumber": 2, "temperature": 17.0},
+                ],
+                [
+                    {"activityNumber": 1, "temperature": 21.0},
+                    {"activityNumber": 2, "temperature": 18.0},
+                ],
+            ],
+        )
 
     async def test_gating_on_limits_and_complete_activities(self) -> None:
-        """Missing zone limits omit entities; incomplete activity temps disable writes."""
+        """Omit invalid/incomplete/cooling-only entries; reject NaN and off-step writes."""
+        # Incomplete temperatures on setup omit activity numbers entirely.
+        incomplete = load_fixture("schedules.json")["activities"]
+        incomplete[2]["temperature"] = None
+        self.api.async_get_activities.return_value = incomplete
+        entry = await self._setup()
+        self.assertIsNone(self._entity_id("number", "activity_1_temperature"))
+        self.assertIsNone(self._entity_id("number", "activity_2_temperature"))
+        await self.hass.config_entries.async_remove(entry.entry_id)
+        await self.hass.async_block_till_done()
+
+        # Duplicate activityNumber and cooling-only activity are omitted.
+        self.api.async_get_activities.return_value = [
+            {"activityNumber": 1, "type": "Heating", "name": "Home", "temperature": 20.0},
+            {"activityNumber": 1, "type": "Heating", "name": "Dup", "temperature": 19.0},
+            {"activityNumber": 9, "type": "Cooling", "name": "Cool", "temperature": 25.0},
+        ]
+        entry = await self._setup()
+        self.assertIsNone(self._entity_id("number", "activity_1_temperature"))
+        self.assertIsNone(self._entity_id("number", "activity_9_temperature"))
+        await self.hass.config_entries.async_remove(entry.entry_id)
+        await self.hass.async_block_till_done()
+
+        # Missing zone limits omit entities.
+        self.api.async_get_activities.return_value = load_fixture("schedules.json")["activities"]
         del self.dashboard["appliances"][0]["climateZones"][0]["setPointMax"]
         entry = await self._setup()
         self.assertIsNone(self._entity_id("number", "activity_1_temperature"))
@@ -322,18 +440,24 @@ class ActivityTemperaturesTest(HeatingControlsTestCase):
         self.dashboard["appliances"][0]["climateZones"][0]["setPointMax"] = 30.0
         await self._setup()
         home_id = self._entity_id("number", "activity_1_temperature")
-        home_entity = self.hass.data["entity_components"]["number"].get_entity(home_id)
-        with self.assertRaises(ServiceValidationError) as err:
-            await home_entity.async_set_native_value(35.0)
-        self.assertEqual(err.exception.translation_key, "activity_temperature_out_of_range")
+        sleep_id = self._entity_id("number", "activity_2_temperature")
+        home_entity = self._number_entity(home_id)
+        for bad_val, expected_key in (
+            (35.0, "activity_temperature_out_of_range"),
+            (float("nan"), "activity_temperature_out_of_range"),
+            (20.2, "value_not_multiple_of_step"),
+        ):
+            with self.subTest(bad_val=bad_val), self.assertRaises(ServiceValidationError) as err:
+                await home_entity.async_set_native_value(bad_val)
+            self.assertEqual(err.exception.translation_key, expected_key)
+        self.api.async_set_heating_activities.assert_not_awaited()
 
         # If a sibling heating activity loses its temperature, both go unavailable.
-        incomplete = load_fixture("schedules.json")["activities"]
-        incomplete[2]["temperature"] = None
         self.api.async_get_activities.return_value = incomplete
-        self.clock.return_value += 900
+        self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
         await self.coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(home_id).state, STATE_UNAVAILABLE)
+        self.assertEqual(self.hass.states.get(sleep_id).state, STATE_UNAVAILABLE)
         with self.assertRaises(HomeAssistantError) as unavail:
             await home_entity.async_set_native_value(20.0)
         self.assertEqual(unavail.exception.translation_key, "activities_unavailable")
@@ -353,18 +477,23 @@ class PreheatSwitchTest(HeatingControlsTestCase):
         second["preHeat"] = {"enabled": second_enabled, "active": True}
         appliance["climateZones"].append(second)
 
-    async def test_unsupported_appliance_creates_no_preheat_switch(self) -> None:
-        """Do not create preheat switches when capabilityPreHeat is absent or false."""
-        self.dashboard["appliances"][0]["capabilityPreHeat"] = False
-        self.dashboard["appliances"][0]["climateZones"][0]["preHeat"] = {
-            "enabled": True,
-            "active": False,
-        }
-        await self._setup()
-        self.assertIsNone(self._entity_id("switch", "preheat"))
+    async def test_unsupported_or_non_bool_capability_creates_no_switch(self) -> None:
+        """Require capabilityPreHeat to be strictly True and enabled to be bool."""
+        for cap, preheat in (
+            (False, {"enabled": True, "active": False}),
+            ("true", {"enabled": True, "active": False}),
+            (True, {"enabled": 1, "active": False}),
+        ):
+            with self.subTest(cap=cap, preheat=preheat):
+                self.dashboard["appliances"][0]["capabilityPreHeat"] = cap
+                self.dashboard["appliances"][0]["climateZones"][0]["preHeat"] = preheat
+                entry = await self._setup()
+                self.assertIsNone(self._entity_id("switch", "preheat"))
+                await self.hass.config_entries.async_remove(entry.entry_id)
+                await self.hass.async_block_till_done()
 
-    async def test_multi_zone_stale_read_inflight_write_and_expiry(self) -> None:
-        """Preserve sibling zone states across stale dashboards, in-flight reads, and expiry."""
+    async def test_multi_zone_stale_read_sibling_refresh_and_same_tick(self) -> None:
+        """Keep sibling overlays refreshed, guard same-tick polls, and ignore non-bool."""
         self._enable_two_zones(True, True)
         await self._setup()
         first_sw = self._entity_id("switch", "preheat", ZONE_ID)
@@ -374,34 +503,38 @@ class PreheatSwitchTest(HeatingControlsTestCase):
         self.assertFalse(self.hass.states.get(first_sw).attributes["active"])
         self.assertTrue(self.hass.states.get(second_sw).attributes["active"])
 
-        # Dashboard stays stale with both True while turning both off sequentially.
+        # Z1 off at t=0, Z2 off at t=110 -> Z1's overlay must stay refreshed at t=125.
         await self._set_switch(first_sw, SERVICE_TURN_OFF)
-        await self.coordinator.async_refresh()
-        self.assertEqual(self.hass.states.get(first_sw).state, STATE_OFF)
-
-        self.clock.return_value += 60.0
+        self.clock.return_value += 110.0
         await self._set_switch(second_sw, SERVICE_TURN_OFF)
         self.assertEqual(
             self.api.async_set_pre_heat.await_args_list[-1].args,
             (APPLIANCE_ID, {ZONE_ID: False, OTHER_ZONE_ID: False}),
         )
+        self.clock.return_value += 15.0
+        await self.coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(first_sw).state, STATE_OFF)
         self.assertEqual(self.hass.states.get(second_sw).state, STATE_OFF)
 
-        # After the 2-minute settle window expires, dashboard wins again.
+        # Non-bool 0 from dashboard must not clear the overlay.
+        self.dashboard["appliances"][0]["climateZones"][0]["preHeat"]["enabled"] = 0
+        await self.coordinator.async_refresh()
+        self.assertEqual(self.hass.states.get(first_sw).state, STATE_OFF)
+        self.dashboard["appliances"][0]["climateZones"][0]["preHeat"]["enabled"] = True
+
+        # After settle window expires from t=110, dashboard wins again.
         self.clock.return_value += PREHEAT_SETTLE_SECONDS
         await self.coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(first_sw).state, STATE_ON)
         self.assertEqual(self.hass.states.get(second_sw).state, STATE_ON)
 
-        # Write landing during an in-flight poll is overlaid onto the committed snapshot.
+        # Same-tick write landing during an in-flight poll (even matching True) is preserved.
         async def write_during_curve_read(zone_id: str) -> dict:
             if zone_id == ZONE_ID:
-                self.clock.return_value += 1.0
                 await self._set_switch(first_sw, SERVICE_TURN_OFF)
             return deepcopy(self.curve)
 
-        self.clock.return_value += 900.0
+        self.clock.return_value += SCHEDULE_INTERVAL_SECONDS
         self.api.async_get_heating_curve.side_effect = write_during_curve_read
         await self.coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(first_sw).state, STATE_OFF)
@@ -418,8 +551,8 @@ class PreheatSwitchTest(HeatingControlsTestCase):
         await self.coordinator.async_refresh()
         self.assertEqual(self.hass.states.get(first_sw).state, STATE_ON)
 
-    async def test_concurrent_zones_serialize_and_reject_unknown_sibling(self) -> None:
-        """Serialize appliance-wide preheat writes and refuse guessing a missing sibling."""
+    async def test_concurrent_zones_rejection_and_capability_loss(self) -> None:
+        """Serialize appliance writes, handle rejections, and go unavailable on lost data."""
         self._enable_two_zones(True, True)
         await self._setup()
         first_sw = self._entity_id("switch", "preheat", ZONE_ID)
@@ -450,19 +583,37 @@ class PreheatSwitchTest(HeatingControlsTestCase):
             ],
         )
 
-        # Rejected write leaves confirmed values unchanged.
+        # Rejected write leaves confirmed values unchanged for the next write.
         self.api.async_set_pre_heat.side_effect = cloud_response_error(500)
         with self.assertRaises(ClientResponseError):
             await self._set_switch(first_sw, SERVICE_TURN_ON)
         self.assertEqual(self.hass.states.get(first_sw).state, STATE_OFF)
-
-        # Missing sibling preheat state refuses to write instead of guessing False.
-        self.api.async_set_pre_heat.reset_mock()
         self.api.async_set_pre_heat.side_effect = None
-        self.coordinator._preheat_written.clear()
+        await self._set_switch(second_sw, SERVICE_TURN_ON)
+        self.assertEqual(
+            self.api.async_set_pre_heat.await_args_list[-1].args,
+            (APPLIANCE_ID, {ZONE_ID: False, OTHER_ZONE_ID: True}),
+        )
+
+        # Transient dashboard outage refuses preheat writes rather than echoing stale siblings.
+        self.api.async_set_pre_heat.reset_mock()
+        self.api.async_get_dashboard.side_effect = TimeoutError()
+        await self.coordinator.async_refresh()
+        with self.assertRaises(HomeAssistantError) as outage:
+            await self._set_switch(first_sw, SERVICE_TURN_ON)
+        self.assertEqual(outage.exception.translation_key, "preheat_unavailable")
+        self.api.async_set_pre_heat.assert_not_awaited()
+        self.api.async_get_dashboard.side_effect = lambda: deepcopy(self.dashboard)
+
+        # Capability flipping to False marks both switches unavailable.
+        self.dashboard["appliances"][0]["capabilityPreHeat"] = False
+        await self.coordinator.async_refresh()
+        self.assertEqual(self.hass.states.get(first_sw).state, STATE_UNAVAILABLE)
+        self.assertEqual(self.hass.states.get(second_sw).state, STATE_UNAVAILABLE)
+
+        # Missing sibling preheat state also marks switch unavailable.
+        self.dashboard["appliances"][0]["capabilityPreHeat"] = True
+        self.clock.return_value += PREHEAT_SETTLE_SECONDS
         self.dashboard["appliances"][0]["climateZones"][1]["preHeat"] = {}
         await self.coordinator.async_refresh()
-        with self.assertRaises(HomeAssistantError) as unavail:
-            await self._set_switch(first_sw, SERVICE_TURN_ON)
-        self.assertEqual(unavail.exception.translation_key, "preheat_unavailable")
-        self.api.async_set_pre_heat.assert_not_awaited()
+        self.assertEqual(self.hass.states.get(first_sw).state, STATE_UNAVAILABLE)

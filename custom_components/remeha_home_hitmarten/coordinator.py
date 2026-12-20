@@ -47,7 +47,7 @@ SCHEDULE_TIMEOUT_SECONDS = 10
 PREHEAT_SETTLE_SECONDS = 2 * 60
 ROLLOVER_HOUR = 6
 FAILURE_LIMIT = 3
-_UNSUPPORTED_CURVE_STATUSES = frozenset({400, 404, 405, 501})
+_UNSUPPORTED_CURVE_STATUSES = frozenset({404, 405, 501})
 
 
 @contextmanager
@@ -175,6 +175,7 @@ class _ZoneActivities:
     entries: list[dict] | None = None
     last_attempt: float | None = None
     last_write: float | None = None
+    write_seq: int = 0
 
     def due(self, now: float) -> bool:
         """Keep program changes from extending the lifetime of cached activities."""
@@ -188,6 +189,7 @@ class _HeatingCurveState:
     data: dict | None = None
     last_attempt: float | None = None
     last_write: float | None = None
+    write_seq: int = 0
     unsupported: bool = False
 
     def due(self, now: float) -> bool:
@@ -230,7 +232,8 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self._schedules: dict[str, _ScheduleState] = {}
         self._activities: dict[str, _ZoneActivities] = defaultdict(_ZoneActivities)
         self._heating_curves: dict[str, _HeatingCurveState] = defaultdict(_HeatingCurveState)
-        self._preheat_written: dict[str, tuple[bool, float]] = {}
+        self._preheat_written: dict[str, tuple[bool, float, int]] = {}
+        self._preheat_write_seq = 0
         self._consecutive_failures = 0
 
     async def _async_update_data(self):
@@ -299,25 +302,29 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         started_at = monotonic()
         if state.due(started_at):
             state.last_attempt = started_at
-            previous_entries = state.entries
+            start_seq = state.write_seq
             try:
                 entries = await self.api.async_get_activities(zone_id)
             except (ConfigEntryAuthFailed, ClientResponseError) as err:
                 if isinstance(err, ConfigEntryAuthFailed) or err.status == 401:
                     state.last_attempt = None
                 raise
-            # Discard a response that started before a confirmed write landed.
-            if state.last_write is not None and started_at < state.last_write:
+            # Discard a response that started before a confirmed write landed
+            # (or during the settle window right after a 401 reset last_attempt).
+            if state.write_seq != start_seq or (
+                state.last_write is not None
+                and started_at - state.last_write < SCHEDULE_INTERVAL_SECONDS
+            ):
                 if state.entries is None:
                     raise ValueError("No current zone activities")
                 return state.entries
             if not isinstance(entries, list) or not entries:
-                state.entries = None
                 raise ValueError("Missing zone activities")
+            if not all(isinstance(activity, dict) and "type" in activity for activity in entries):
+                raise ValueError("Incomplete activity types")
             types = {activity["type"] for activity in entries}
             # A missing or unrecognised type cannot rule out cooling.
             if not types <= {"Heating", "Cooling"}:
-                state.entries = previous_entries
                 raise ValueError("Incomplete activity types")
             state.can_cool = state.capability or "Cooling" in types
             state.entries = entries
@@ -332,54 +339,48 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         if not state.due(started_at):
             return
         state.last_attempt = started_at
-        try:
-            async with asyncio.timeout(SCHEDULE_TIMEOUT_SECONDS):
-                data = await self.api.async_get_heating_curve(zone_id)
-        except ConfigEntryAuthFailed:
-            state.last_attempt = None
-            raise
-        except ClientResponseError as err:
-            if err.status == 401:
+        start_seq = state.write_seq
+        data = None
+        with _optional_read("heating curve"):
+            try:
+                async with asyncio.timeout(SCHEDULE_TIMEOUT_SECONDS):
+                    data = await self.api.async_get_heating_curve(zone_id)
+            except ConfigEntryAuthFailed:
                 state.last_attempt = None
                 raise
-            if state.data is None and err.status in _UNSUPPORTED_CURVE_STATUSES:
-                state.unsupported = True
-                _LOGGER.debug("Heating curve is not supported for this climate zone")
-                return
-            _LOGGER.warning("Heating curve request returned HTTP %s", err.status)
+            except ClientResponseError as err:
+                if err.status == 401:
+                    state.last_attempt = None
+                    raise
+                if state.data is None and err.status in _UNSUPPORTED_CURVE_STATUSES:
+                    state.unsupported = True
+                    _LOGGER.debug("Heating curve is not supported for this climate zone")
+                    return
+                raise
+        if data is None:
             return
-        except (ContentTypeError, JSONDecodeError, UnicodeDecodeError):
-            _LOGGER.warning("Could not decode heating curve response as JSON")
-            return
-        except TimeoutError:
-            _LOGGER.warning("Heating curve request timed out")
-            return
-        except (ClientError, ConnectionError):
-            _LOGGER.warning("Heating curve request failed")
-            return
-        except Exception:
-            _LOGGER.warning("Unexpected heating curve response")
-            return
-
-        if state.last_write is not None and started_at < state.last_write:
+        if state.write_seq != start_seq or (
+            state.last_write is not None
+            and started_at - state.last_write < SCHEDULE_INTERVAL_SECONDS
+        ):
             return
         if isinstance(data, dict):
             state.data = dict(data)
         else:
             _LOGGER.warning("Unexpected heating curve response")
 
-    def _apply_preheat_overlay(self, climate_zone: dict, poll_started_at: float) -> None:
+    def _apply_preheat_overlay(self, climate_zone: dict, poll_started_seq: int) -> None:
         """Keep a confirmed preheat write until a newer dashboard read matches or expires."""
         zone_id = climate_zone["climateZoneId"]
         written = self._preheat_written.get(zone_id)
         if written is None:
             return
-        enabled, written_at = written
+        enabled, written_at, written_seq = written
         raw_preheat = climate_zone.get("preHeat")
         preheat = dict(raw_preheat) if isinstance(raw_preheat, dict) else {}
         reported = preheat.get("enabled")
         settling = monotonic() - written_at < PREHEAT_SETTLE_SECONDS
-        if (reported == enabled and poll_started_at >= written_at) or not settling:
+        if (reported is enabled and poll_started_seq >= written_seq) or not settling:
             del self._preheat_written[zone_id]
             return
         preheat["enabled"] = enabled
@@ -387,7 +388,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
 
     async def _async_poll_and_prepare_data(self):
         """Prepare all required data before optional reads and publishing the snapshot."""
-        poll_started_at = monotonic()
+        poll_started_seq = self._preheat_write_seq
         dashboard = await self.api.async_get_dashboard()
         appliances = [{**appliance} for appliance in dashboard["appliances"]]
         _LOGGER.debug("Dashboard appliance count is %s", len(appliances))
@@ -438,7 +439,6 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                         "softwareVersion": "Unknown",
                     }
 
-                climate_zone["applianceId"] = appliance_id
                 items[climate_zone_id] = climate_zone
                 zones[climate_zone_id] = {
                     "identifiers": {(DOMAIN, climate_zone_id)},
@@ -477,7 +477,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         # Wait for the complete snapshot and persistence before committing state.
         for appliance in appliances:
             for climate_zone in appliance["climateZones"]:
-                self._apply_preheat_overlay(climate_zone, poll_started_at)
+                self._apply_preheat_overlay(climate_zone, poll_started_seq)
         device_info = self.device_info.copy()
         for appliance_id, appliance_fields, zones in pending_devices:
             zone_link_fields = self._register_appliance(appliance_id, appliance_fields)
@@ -710,8 +710,9 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self._schedules[zone_id] = _ScheduleState(program, attempt_time, week)
 
     def get_heating_curve(self, zone_id: str) -> dict | None:
-        """Return the cached heating curve parameters for a climate zone."""
-        return self._heating_curves[zone_id].data if zone_id in self._heating_curves else None
+        """Return a shallow copy of the cached heating curve parameters."""
+        state = self._heating_curves.get(zone_id)
+        return dict(state.data) if state is not None and state.data is not None else None
 
     def record_heating_curve_write(
         self, zone_id: str, slope: float, base_setpoint: float
@@ -725,18 +726,20 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         now = monotonic()
         state.last_write = now
         state.last_attempt = now
+        state.write_seq += 1
         self.async_update_listeners()
 
     def get_activities(self, zone_id: str) -> list[dict] | None:
-        """Return the cached activity definitions for a climate zone."""
-        return self._activities[zone_id].entries if zone_id in self._activities else None
+        """Return a shallow copy of the cached activity definitions."""
+        state = self._activities.get(zone_id)
+        return list(state.entries) if state is not None and state.entries is not None else None
 
     def record_heating_activities_write(
-        self, zone_id: str, payload: list[dict]
+        self, zone_id: str, payload: list[dict[str, int | float]]
     ) -> None:
         """Retain confirmed heating activity temperatures without touching cooling."""
         state = self._activities[zone_id]
-        written = {item["activityNumber"]: item["temperature"] for item in payload}
+        written = {int(item["activityNumber"]): float(item["temperature"]) for item in payload}
         if state.entries is not None:
             state.entries = [
                 {**activity, "temperature": written[activity["activityNumber"]]}
@@ -748,7 +751,12 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         now = monotonic()
         state.last_write = now
         state.last_attempt = now
+        state.write_seq += 1
         self.async_update_listeners()
+
+    def has_fresh_dashboard(self) -> bool:
+        """Return True only when the latest dashboard poll succeeded cleanly."""
+        return self.last_update_success and not self._consecutive_failures
 
     def get_preheat_value(self, zone_id: str) -> bool | None:
         """Return the confirmed written or reported preheat setting for a zone."""
@@ -760,14 +768,18 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         enabled = preheat.get("enabled") if isinstance(preheat, dict) else None
         return enabled if isinstance(enabled, bool) else None
 
-    def record_preheat_write(self, zone_id: str, enabled: bool) -> None:
-        """Retain a confirmed preheat write until the dashboard catches up or expires."""
-        self._preheat_written[zone_id] = (enabled, monotonic())
-        zone = self.items.get(zone_id)
-        if isinstance(zone, dict):
-            preheat = dict(zone["preHeat"]) if isinstance(zone.get("preHeat"), dict) else {}
-            preheat["enabled"] = enabled
-            zone["preHeat"] = preheat
+    def record_preheat_write(self, enabled_by_zone: dict[str, bool]) -> None:
+        """Retain all zones sent in a preheat POST so sibling overlays stay in sync."""
+        now = monotonic()
+        self._preheat_write_seq += 1
+        seq = self._preheat_write_seq
+        for zone_id, enabled in enabled_by_zone.items():
+            self._preheat_written[zone_id] = (enabled, now, seq)
+            zone = self.items.get(zone_id)
+            if isinstance(zone, dict):
+                preheat = dict(zone["preHeat"]) if isinstance(zone.get("preHeat"), dict) else {}
+                preheat["enabled"] = enabled
+                zone["preHeat"] = preheat
         self.async_update_listeners()
 
     def get_schedule(self, zone_id: str, program: int | None) -> dict[str, list[dict]] | None:
