@@ -33,5 +33,3 @@ get_energy_history:
       required: false
       selector:
         date:
-  response:
-    optional: false
