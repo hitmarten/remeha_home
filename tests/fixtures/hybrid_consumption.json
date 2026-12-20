@@ -1,0 +1,42 @@
+{
+  "data": [
+    {
+      "timeStamp": "2026-01-01T12:00:00+00:00",
+      "isDataReported": true,
+      "heatingEnergyConsumed": 12.0,
+      "hotWaterEnergyConsumed": 2.0,
+      "coolingEnergyConsumed": 0.0,
+      "heatingEnergyDelivered": 32.0,
+      "hotWaterEnergyDelivered": 0.0,
+      "coolingEnergyDelivered": 0.0,
+      "producerPerformanceStatistics": {
+        "producers": [
+          {
+            "instanceWithinDevice": 1,
+            "producerType": "HeatPumpAirSource",
+            "energyType": "Electric",
+            "isDataReported": true,
+            "energyConsumptionCH": 8.0,
+            "energyConsumptionDHW": 0.0,
+            "energyConsumptionCooling": 0.0,
+            "energyConsumptionTotal": 8.0,
+            "energyProductionCH": 32.0,
+            "energyProductionDHW": null,
+            "energyProductionCooling": 0.0,
+            "energyProductionTotal": 32.0,
+            "seasonalEfficiency": 3.4
+          },
+          {
+            "instanceWithinDevice": 1,
+            "producerType": "GasBoiler",
+            "energyType": "NaturalGas",
+            "isDataReported": true,
+            "energyConsumptionCH": 4.0,
+            "energyConsumptionDHW": 2.0,
+            "energyConsumptionTotal": 6.0
+          }
+        ]
+      }
+    }
+  ]
+}

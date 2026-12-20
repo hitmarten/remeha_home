@@ -62,6 +62,21 @@
         },
         "timed_override_temperature": {
             "message": "Kies een temperatuur tussen {minimum} °C en {maximum} °C."
+        },
+        "energy_history_invalid_device": {
+            "message": "Kies een geladen Remeha-toestel of warmtebron."
+        },
+        "energy_history_start_after_completed": {
+            "message": "De begindatum mag niet na de laatste volledige dag liggen."
+        },
+        "energy_history_invalid_range": {
+            "message": "De begindatum mag niet na de einddatum liggen."
+        },
+        "energy_history_range_too_large": {
+            "message": "Vraag maximaal 366 opeenvolgende dagen tegelijk op."
+        },
+        "energy_history_failed": {
+            "message": "Kan de energiegeschiedenis niet ophalen bij Remeha Home."
         }
     },
     "services": {
@@ -76,6 +91,24 @@
                 "duration": {
                     "name": "Duur",
                     "description": "Duur van de afwijking, van 1 minuut tot 7 dagen."
+                }
+            }
+        },
+        "get_energy_history": {
+            "name": "Energiegeschiedenis ophalen",
+            "description": "Haalt alleen-lezen dagelijkse energieschattingen op voor voltooide dagen (maximaal 366 dagen). Wijzigt geen entiteiten of recorderstatistieken.",
+            "fields": {
+                "device_id": {
+                    "name": "Apparaat",
+                    "description": "Een Remeha-toestel of warmtebron."
+                },
+                "start_date": {
+                    "name": "Begindatum",
+                    "description": "Eerste lokale kalenderdatum om op te nemen."
+                },
+                "end_date": {
+                    "name": "Einddatum",
+                    "description": "Laatste lokale kalenderdatum om op te nemen. Latere datums worden ingekort tot de laatste voltooide dag."
                 }
             }
         }

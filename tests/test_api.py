@@ -68,6 +68,18 @@ class DailyConsumptionTest(IsolatedAsyncioTestCase):
             "?startDate=2026-03-29 00:00:00.000000Z&endDate=2026-03-29 23:59:59.000000Z"
         )
 
+    async def test_requested_range(self) -> None:
+        """Request the full inclusive calendar range across multiple days."""
+        api = RemehaHomeAPI()
+        with patch.object(api, "_async_get_json") as read:
+            await api.async_get_daily_consumption_range(
+                "test-appliance", date(2026, 1, 1), date(2026, 1, 31)
+            )
+        read.assert_awaited_once_with(
+            "/appliances/test-appliance/energyconsumption/daily"
+            "?startDate=2026-01-01 00:00:00.000000Z&endDate=2026-01-31 23:59:59.000000Z"
+        )
+
 
 class TemporaryOverrideTest(IsolatedAsyncioTestCase):
     """Check the payload that ends an override on the appliance."""
@@ -109,6 +121,10 @@ class APIErrorTest(IsolatedAsyncioTestCase):
             (api.async_get_dashboard, ()),
             (api.async_get_appliance_technical_information, ("test-appliance",)),
             (api.async_get_daily_consumption, ("test-appliance", date(2026, 1, 2))),
+            (
+                api.async_get_daily_consumption_range,
+                ("test-appliance", date(2026, 1, 1), date(2026, 1, 3)),
+            ),
             (api.async_get_activities, ("test-climate-zone",)),
             (api.async_get_heating_time_program, ("test-climate-zone", 1)),
             (api.async_get_hot_water_time_program, ("test-hot-water-zone", 1)),

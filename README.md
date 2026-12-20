@@ -35,6 +35,9 @@ You can simply log in using the credentials that you would use in the respective
     - Whether the appliance is online, and the error status as reported by Remeha (for example `Running`)
     - Daily energy consumed and delivered, including electricity and natural gas where reported (disabled by default)
     - Electric Seasonal Efficiency, the unitless ratio reported by Remeha (disabled by default). This is separate from a coefficient of performance (COP) calculated from one day's energy totals.
+- Each heat source (producer) reported with an `instanceWithinDevice` is exposed as its own device linked to the appliance:
+    - Electric heat sources (such as heat pumps) report heating, hot water, cooling and total energy consumed and delivered in kWh, plus their unitless seasonal efficiency.
+    - Gas boilers report heating, hot water and total gas consumed in kWh. When Remeha reports a valid positive `gasCalorificValue` (kWh/m³), separate gas-volume sensors in m³ (`device_class: gas`) are also added for the Home Assistant Energy dashboard. The first valid factor seen for a day is kept until the next rollover so kWh and m³ stay proportional.
 
 ### Turning on a thermostat in automations
 When a zone is off, `climate.turn_on` switches it to Auto and resumes its active clock program. If the zone is already on, the action leaves manual settings, schedules and temporary temperature overrides unchanged. It also leaves zones with an unknown mode unchanged.
@@ -70,6 +73,23 @@ The integration checks energy every 15 minutes using Home Assistant's local date
 After midnight, the integration checks both days and saves today's readings while Remeha finishes reporting yesterday's energy. It switches to today once it has a reading for today and complete reports for yesterday agree for at least 15 minutes, including when a corrected value repeats. It switches by 06:00 local time even if reports are missing. Each known daily counter shows zero for one refresh before showing today's reading. This lets Home Assistant recognize the new day even when the totals are similar.
 
 After a restart, the integration requests only today to avoid counting yesterday twice. Late additions to yesterday's totals can be missed if Home Assistant restarts during this period.
+
+Each heat source gets a persistent device ID stored with the config entry. If a hybrid heat pump and gas boiler share the same `instanceWithinDevice`, the heat pump keeps `<appliance>_<instance>` and the gas boiler gets `<appliance>_<instance>_GasBoiler`, regardless of API response order or temporarily missing sources. On `HeatPump` appliances, `<appliance>_<instance>` is reserved for the heat pump even if only the gas boiler appears on the first poll. Existing appliance sensors and units stay unchanged. Indistinguishable duplicate entries are skipped rather than merged.
+
+### Read-only energy history
+Use `remeha_home_hitmarten.get_energy_history` to inspect completed daily energy **estimates** for up to 366 inclusive local calendar days without modifying entities or recorder statistics. Select either an appliance device or one of its heat-source devices:
+
+```yaml
+action: remeha_home_hitmarten.get_energy_history
+data:
+  device_id: "<your Remeha appliance or heat-source device>"
+  start_date: "2026-01-01"
+  end_date: "2026-01-31"
+```
+
+- A day counts as complete starting at `06:00` local time the next morning. If `end_date` is omitted or later than the latest completed day, it is shortened to that day. Requests starting after that day, with `start_date` after `end_date`, or spanning more than 366 days are rejected. Daily buckets follow the dates returned by Remeha's daily endpoint (`startDate`..`endDate`).
+- The response lists reported `days`, any `missing_days`, any `skipped_duplicate_days`, a `complete` flag, per-source consumption/delivered heat (plus gas volume in m³ converted using the appliance's current `gasCalorificValue` when valid), and appliance totals.
+- `indicative_heating_cop` and `indicative_total_cop` are energy-weighted ratios computed from paired Electric delivered/consumed totals (`delivered / consumed`), excluding gas consumption and unpaired days.
 
 ### Weekly schedules
 The Clock Program sensors show the number of the active program. Their `schedule` attribute contains the week, starting on Monday:

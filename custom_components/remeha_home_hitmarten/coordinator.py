@@ -28,7 +28,15 @@ from homeassistant.util import dt as dt_util
 
 from .api import RemehaHomeAPI
 from .const import DOMAIN
-from .energy import EnergyReading, parse_energy
+from .energy import (
+    EnergyReading,
+    EnergySample,
+    ProducerIdResolver,
+    completed_day_limit,
+    parse_energy_sample,
+    producer_sensor_keys,
+    valid_calorific_value,
+)
 from .schedule import heating_activities, hot_water_activities, week_schedule
 
 _LOGGER = logging.getLogger(__name__)
@@ -71,6 +79,11 @@ class _ScheduleState:
     week: dict[str, list[dict]] | None
 
 
+def _keep_factor(current: float | None, fresh: float | None) -> float | None:
+    """Keep the first valid gas conversion factor seen for a day."""
+    return current if current is not None else fresh
+
+
 @dataclass(frozen=True)
 class _EnergyState:
     """Track the visible day and buffer new readings while yesterday finishes."""
@@ -80,23 +93,43 @@ class _EnergyState:
     last_attempt: float
     pending: EnergyReading = field(default_factory=EnergyReading)
     observed_counters: dict[str, float] = field(default_factory=dict)
+    observed_sources: dict[str, dict[str, float]] = field(default_factory=dict)
     unchanged_since: float = 0.0
+    gas_calorific_value: float | None = None
+    pending_gas_calorific_value: float | None = None
 
     def observe(
-        self, sample: EnergyReading, attempt_time: float, pending: EnergyReading | None = None
+        self,
+        sample: EnergyReading,
+        attempt_time: float,
+        pending: EnergyReading | None = None,
+        *,
+        gas_calorific_value: float | None = None,
+        pending_gas_calorific_value: float | None = None,
     ) -> "_EnergyState":
         """Time complete cloud observations independently of the published totals."""
         reading = self.reading.merge(sample)
-        complete = (
+        appliance_complete = (
             sample.counters.keys() == reading.counters.keys()
             and sample.contributors == reading.contributors
         )
+        sources_complete = all(
+            source_id in sample.sources
+            and sample.sources[source_id].counters.keys() == known.counters.keys()
+            for source_id, known in reading.sources.items()
+            if known.counters
+        )
+        complete = appliance_complete and sources_complete
         # A partial report cannot confirm stability. A downward correction can
         # settle even though the published counter must never go backwards.
         observed = sample.counters if complete else {}
+        observed_sources = (
+            {sid: src.counters for sid, src in sample.sources.items()} if complete else {}
+        )
         unchanged = (
             observed == self.observed_counters
             and sample.contributors == self.reading.contributors
+            and observed_sources == self.observed_sources
         )
         return _EnergyState(
             day=self.day,
@@ -104,15 +137,31 @@ class _EnergyState:
             last_attempt=attempt_time,
             pending=pending if pending is not None else self.pending,
             observed_counters=observed,
+            observed_sources=observed_sources,
             unchanged_since=self.unchanged_since if unchanged else monotonic(),
+            gas_calorific_value=(
+                self.gas_calorific_value
+                if gas_calorific_value is None
+                else gas_calorific_value
+            ),
+            pending_gas_calorific_value=(
+                self.pending_gas_calorific_value
+                if pending_gas_calorific_value is None
+                else pending_gas_calorific_value
+            ),
         )
 
-    def rollover(self, today: date) -> tuple["_EnergyState", dict]:
+    def rollover(self, today: date) -> tuple["_EnergyState", EnergyReading, bool, float | None]:
         """Expose a reset for one refresh only if yesterday had known counters."""
-        state = _EnergyState(today, self.pending, self.last_attempt)
-        if self.reading.counters:
-            return state, self.reading.sensor_values(reset=True)
-        return state, self.pending.sensor_values()
+        state = _EnergyState(
+            today,
+            self.pending,
+            self.last_attempt,
+            gas_calorific_value=self.pending_gas_calorific_value,
+        )
+        if self.reading.has_counters():
+            return state, self.reading, True, self.gas_calorific_value
+        return state, self.pending, False, self.pending_gas_calorific_value
 
 
 @dataclass
@@ -148,6 +197,12 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self.device_info = {}
         self._appliance_device_ids: dict[str, str] = {}
         self.technical_info = {}
+        self.producers: dict[str, dict] = {}
+        self.producer_ids = ProducerIdResolver()
+        self._persisted_producer_ids: dict[str, dict[str, str]] = {}
+        self.on_producer_ids_changed: (
+            Callable[[dict[str, dict[str, str]]], Awaitable[bool]] | None
+        ) = None
         self.hot_water_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._energy: dict[str, _EnergyState] = {}
         self._schedules: dict[str, _ScheduleState] = {}
@@ -190,16 +245,29 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         _LOGGER.debug("%s, using cached dashboard (failure %s)", reason, self._consecutive_failures)
         return self.data
 
-    async def _async_read_consumption(self, appliance_id: str, day: date) -> EnergyReading:
+    async def _async_read_consumption(
+        self,
+        appliance: dict,
+        day: date,
+        resolver: ProducerIdResolver,
+    ) -> EnergySample:
         """Read one day, returning no counters if the optional request fails."""
+        appliance_id = appliance["applianceId"]
         with _optional_read("consumption"):
             response = await self.api.async_get_daily_consumption(appliance_id, day)
             records = response["data"]
             if not isinstance(records, list):
                 raise TypeError("Expected consumption records")
             _LOGGER.debug("Consumption record count is %s", len(records))
-            return parse_energy(records, day)
-        return EnergyReading()
+            return parse_energy_sample(
+                records,
+                day,
+                appliance_id=appliance_id,
+                resolver=resolver,
+                calorific_value=appliance.get("gasCalorificValue"),
+                appliance_type=appliance.get("applianceType"),
+            )
+        return EnergySample()
 
     async def _async_read_activities(self, zone_id: str) -> list[dict]:
         """Reuse recent activity data when a different program is selected."""
@@ -301,16 +369,41 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
 
         # Energy commits a one-time reset, so any read that can still fail goes first.
         await self._async_update_schedules(appliances)
-        await self._async_update_consumption(appliances)
+        staged_energy, staged_producers, staged_resolver, ids_changed = (
+            await self._async_update_consumption(appliances)
+        )
+        snapshot = staged_resolver.snapshot()
+        saved_ids = self._persisted_producer_ids
+        if (
+            self.on_producer_ids_changed is not None
+            and (ids_changed or snapshot != saved_ids)
+            and await self.on_producer_ids_changed(snapshot)
+        ):
+            saved_ids = snapshot
 
-        # Wait for the complete snapshot before making any registry changes.
+        # Wait for the complete snapshot and persistence before committing state.
         device_info = self.device_info.copy()
         for appliance_id, appliance_fields, zones in pending_devices:
             zone_link_fields = self._register_appliance(appliance_id, appliance_fields)
             device_info[appliance_id] = DeviceInfo(**appliance_fields)
             for zone_id, zone_fields in zones.items():
                 device_info[zone_id] = DeviceInfo(**zone_fields, **zone_link_fields)
+            for source_id, meta in staged_producers.items():
+                if meta["appliance_id"] != appliance_id:
+                    continue
+                items[source_id] = meta["values"]
+                device_info[source_id] = DeviceInfo(
+                    identifiers={(DOMAIN, source_id)},
+                    name=meta["name"],
+                    manufacturer="Remeha",
+                    model=meta["model"],
+                    **zone_link_fields,
+                )
 
+        self._energy = staged_energy
+        self.producers = staged_producers
+        self.producer_ids = staged_resolver
+        self._persisted_producer_ids = saved_ids
         self.items = items
         self.device_info = device_info
         self.technical_info = technical_info
@@ -329,22 +422,67 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
             return {"via_device_id": self._appliance_device_ids[appliance_id]}
         return {"via_device": (DOMAIN, appliance_id)}
 
-    async def _async_update_consumption(self, appliances: list[dict]) -> None:
-        """Commit all appliances together in case a later request needs reauthentication."""
+    async def _async_update_consumption(
+        self, appliances: list[dict]
+    ) -> tuple[dict[str, _EnergyState], dict[str, dict], ProducerIdResolver, bool]:
+        """Stage all appliances together in case a later request needs reauthentication."""
         states = self._energy.copy()
+        producers = {source_id: meta.copy() for source_id, meta in self.producers.items()}
+        previous_assignments = self.producer_ids.snapshot()
+        resolver = ProducerIdResolver(previous_assignments)
         local_now = dt_util.now()
         for appliance in appliances:
             appliance_id = appliance["applianceId"]
-            state, values = await self._async_poll_energy(
-                appliance_id, states.get(appliance_id), local_now
+            state, published, is_reset, factor, metadata = await self._async_poll_energy(
+                appliance, states.get(appliance_id), local_now, resolver
             )
-            appliance["consumptionData"] = values
+            appliance["consumptionData"] = published.sensor_values(reset=is_reset)
             states[appliance_id] = state
-        self._energy = states
+            for source_id, fresh_meta in metadata.items():
+                existing = producers.get(source_id)
+                has_gas_volume = (
+                    (existing is not None and existing["has_gas_volume"])
+                    or fresh_meta["has_gas_volume"]
+                )
+                # Keep an already disambiguated peer name if its sibling temporarily vanishes.
+                if (
+                    existing is not None
+                    and existing.get("include_instance")
+                    and not fresh_meta.get("include_instance")
+                ):
+                    name = existing["name"]
+                    include_instance = True
+                else:
+                    name = fresh_meta["name"]
+                    include_instance = fresh_meta.get("include_instance", False)
+                producers[source_id] = {
+                    **fresh_meta,
+                    "name": name,
+                    "include_instance": include_instance,
+                    "has_gas_volume": has_gas_volume,
+                }
+            for source_id, meta in producers.items():
+                if meta["appliance_id"] != appliance_id:
+                    continue
+                keys = producer_sensor_keys(
+                    meta["energy_type"], include_gas_volume=meta["has_gas_volume"]
+                )
+                meta["values"] = published.source_sensor_values(
+                    source_id,
+                    keys,
+                    reset=is_reset,
+                    calorific_value=factor,
+                )
+        ids_changed = resolver.snapshot() != previous_assignments
+        return states, producers, resolver, ids_changed
 
     async def _async_poll_energy(
-        self, appliance_id: str, previous: _EnergyState | None, local_now: datetime
-    ) -> tuple[_EnergyState, dict]:
+        self,
+        appliance: dict,
+        previous: _EnergyState | None,
+        local_now: datetime,
+        resolver: ProducerIdResolver,
+    ) -> tuple[_EnergyState, EnergyReading, bool, float | None, dict[str, dict]]:
         """Publish one reset between the last confirmed day and the next."""
         today = local_now.date()
         attempt_time = monotonic()
@@ -353,31 +491,57 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
             # The cutoff can fall between energy polls. Release any buffered
             # readings without an extra cloud request.
             if previous.day == yesterday and local_now.hour >= ROLLOVER_HOUR:
-                return previous.rollover(today)
-            return previous, previous.reading.sensor_values()
+                state, published, is_reset, factor = previous.rollover(today)
+                return state, published, is_reset, factor, {}
+            return previous, previous.reading, False, previous.gas_calorific_value, {}
 
-        fresh = await self._async_read_consumption(appliance_id, today)
+        fresh_factor = valid_calorific_value(appliance.get("gasCalorificValue"))
+        fresh_sample = await self._async_read_consumption(appliance, today, resolver)
+        fresh = fresh_sample.reading
+        metadata = dict(fresh_sample.source_metadata)
         # On startup we cannot know whether yesterday has already been counted.
         if previous is None:
-            previous = _EnergyState(today, EnergyReading(), attempt_time)
+            previous = _EnergyState(
+                today, EnergyReading(), attempt_time, gas_calorific_value=fresh_factor
+            )
         if previous.day == today:
-            state = previous.observe(fresh, attempt_time)
-            return state, state.reading.sensor_values()
+            day_factor = _keep_factor(previous.gas_calorific_value, fresh_factor)
+            state = previous.observe(
+                fresh, attempt_time, gas_calorific_value=day_factor
+            )
+            return state, state.reading, False, state.gas_calorific_value, metadata
 
         current = previous.pending.merge(fresh) if previous.day == yesterday else fresh
+        pending_factor = _keep_factor(previous.pending_gas_calorific_value, fresh_factor)
         if previous.day == yesterday and local_now.hour < ROLLOVER_HOUR:
-            yesterday_sample = await self._async_read_consumption(appliance_id, yesterday)
-            state = previous.observe(yesterday_sample, attempt_time, current)
+            yesterday_sample = await self._async_read_consumption(
+                appliance, yesterday, resolver
+            )
+            metadata = {**yesterday_sample.source_metadata, **metadata}
+            state = previous.observe(
+                yesterday_sample.reading,
+                attempt_time,
+                current,
+                pending_gas_calorific_value=pending_factor,
+            )
             stable = (
-                state.observed_counters
+                (state.observed_counters or state.observed_sources)
                 and monotonic() - state.unchanged_since >= CONSUMPTION_INTERVAL_SECONDS
             )
-            if not (current.counters and stable):
-                return state, state.reading.sensor_values()
+            if not (current.has_counters() and stable):
+                return state, state.reading, False, state.gas_calorific_value, metadata
         else:
-            state = _EnergyState(previous.day, previous.reading, attempt_time, current)
+            state = _EnergyState(
+                previous.day,
+                previous.reading,
+                attempt_time,
+                current,
+                gas_calorific_value=previous.gas_calorific_value,
+                pending_gas_calorific_value=pending_factor,
+            )
 
-        return state.rollover(today)
+        rolled_state, published, is_reset, factor = state.rollover(today)
+        return rolled_state, published, is_reset, factor, metadata
 
     async def _async_update_schedules(self, appliances: list[dict]) -> None:
         """Read the active clock program of every zone that reports one."""
@@ -474,3 +638,24 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
     def get_device_info(self, item_id: str):
         """Return device info for the item with the specified id."""
         return self.device_info.get(item_id)
+
+    def load_producer_ids(self, saved: dict | None) -> None:
+        """Load persisted heat-source IDs before the first refresh."""
+        self.producer_ids = ProducerIdResolver(saved)
+        self._persisted_producer_ids = self.producer_ids.snapshot()
+
+    def appliance_id_for_item(self, item_id: str) -> str | None:
+        """Resolve an appliance or heat-source identifier to its appliance ID."""
+        if item_id in self.technical_info:
+            return item_id
+        producer = self.producers.get(item_id)
+        if producer is not None:
+            return producer["appliance_id"]
+        persisted = self.producer_ids.appliance_id_for_source(item_id)
+        if persisted in self.technical_info:
+            return persisted
+        return None
+
+    def latest_completed_day(self) -> date:
+        """Return the latest date safe to include in energy history queries."""
+        return completed_day_limit(dt_util.now(), ROLLOVER_HOUR)

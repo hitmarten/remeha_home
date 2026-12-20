@@ -200,9 +200,15 @@ class RemehaHomeAPI:
 
     async def async_get_daily_consumption(self, appliance_id: str, day: datetime.date) -> dict:
         """Request the daily bucket for the selected Home Assistant calendar date."""
+        return await self.async_get_daily_consumption_range(appliance_id, day, day)
+
+    async def async_get_daily_consumption_range(
+        self, appliance_id: str, start_date: datetime.date, end_date: datetime.date
+    ) -> dict:
+        """Request daily buckets across an inclusive calendar date range."""
         return await self._async_get_json(
             f"/appliances/{appliance_id}/energyconsumption/daily"
-            f"?startDate={day} 00:00:00.000000Z&endDate={day} 23:59:59.000000Z"
+            f"?startDate={start_date} 00:00:00.000000Z&endDate={end_date} 23:59:59.000000Z"
         )
 
 

@@ -9,10 +9,18 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntityDescription,
     BinarySensorDeviceClass,
 )
-from homeassistant.const import EntityCategory, UnitOfEnergy, UnitOfTemperature, UnitOfPressure
+from homeassistant.const import (
+    EntityCategory,
+    UnitOfEnergy,
+    UnitOfPressure,
+    UnitOfTemperature,
+    UnitOfVolume,
+)
 
 DOMAIN = "remeha_home_hitmarten"
 DEFAULT_ENTRY_TITLE = "Remeha Home"
+SERVICE_GET_ENERGY_HISTORY = "get_energy_history"
+MAX_ENERGY_HISTORY_DAYS = 366
 
 APPLIANCE_SENSOR_TYPES = [
     SensorEntityDescription(
@@ -318,3 +326,116 @@ HOT_WATER_ZONE_BINARY_SENSOR_TYPES = [
         lambda value: value == "ProducingHeat",
     ),
 ]
+
+PRODUCER_SENSOR_TYPES = {
+    "Electric": (
+        SensorEntityDescription(
+            key="energyConsumptionCH",
+            name="Heating Energy Consumed",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        SensorEntityDescription(
+            key="energyConsumptionDHW",
+            name="Hot Water Energy Consumed",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        SensorEntityDescription(
+            key="energyConsumptionCooling",
+            name="Cooling Energy Consumed",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        SensorEntityDescription(
+            key="energyConsumptionTotal",
+            name="Total Energy Consumed",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        SensorEntityDescription(
+            key="energyProductionCH",
+            name="Heating Energy Delivered",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        SensorEntityDescription(
+            key="energyProductionDHW",
+            name="Hot Water Energy Delivered",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        SensorEntityDescription(
+            key="energyProductionCooling",
+            name="Cooling Energy Delivered",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        SensorEntityDescription(
+            key="energyProductionTotal",
+            name="Total Energy Delivered",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        SensorEntityDescription(
+            key="seasonalEfficiency",
+            name="Seasonal Efficiency",
+            state_class=SensorStateClass.MEASUREMENT,
+        ),
+    ),
+    "NaturalGas": (
+        SensorEntityDescription(
+            key="energyConsumptionCH",
+            name="Heating Energy Consumed",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        SensorEntityDescription(
+            key="energyConsumptionDHW",
+            name="Hot Water Energy Consumed",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        SensorEntityDescription(
+            key="energyConsumptionTotal",
+            name="Total Energy Consumed",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+    ),
+}
+
+NATURAL_GAS_VOLUME_SENSOR_TYPES = (
+    SensorEntityDescription(
+        key="gasVolumeCH",
+        name="Heating Gas Volume",
+        native_unit_of_measurement=UnitOfVolume.CUBIC_METERS,
+        device_class=SensorDeviceClass.GAS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+    ),
+    SensorEntityDescription(
+        key="gasVolumeDHW",
+        name="Hot Water Gas Volume",
+        native_unit_of_measurement=UnitOfVolume.CUBIC_METERS,
+        device_class=SensorDeviceClass.GAS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+    ),
+    SensorEntityDescription(
+        key="gasVolumeTotal",
+        name="Total Gas Volume",
+        native_unit_of_measurement=UnitOfVolume.CUBIC_METERS,
+        device_class=SensorDeviceClass.GAS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+    ),
+)
