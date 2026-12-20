@@ -204,13 +204,57 @@ Response:
 ```
 
 ## GET `/climate-zones/{climate_zone_id}/activities`
-Get the names and temperatures of a zone's activities. `Cooling` and `Heating` activities use the same numbers, so match on `type` too.
+Get the names, temperatures and limits of a zone's activities. `Cooling` and `Heating` activities use the same numbers, so match on `type` too. Each activity can report its own `setPointMin`, `setPointMax` and `increment`, which can be narrower than the zone's limits.
 
 Response:
 ```json
 [
-  { "activityNumber": 1, "type": "Heating", "name": "Home", "temperature": 20.0 }
+  {
+    "activityNumber": 1,
+    "type": "Heating",
+    "name": "Home",
+    "temperature": 20.0,
+    "setPointMin": 5.0,
+    "setPointMax": 30.0,
+    "increment": 0.5
+  }
 ]
+```
+
+## PUT `/climate-zones/{climate_zone_id}/activities/heating`
+Update all heating activity temperatures for a climate zone together (cooling activities are unchanged).
+
+Request:
+```json
+[
+  { "activityNumber": 1, "temperature": 21.0 }
+]
+```
+
+## GET `/climate-zones/{climate_zone_id}/heating-curve`
+Get the heating curve parameters and limits (`slope`, `minimumSlope`, `maximumSlope`, `incrementSlope`, `baseSetpoint`, `minimumBaseSetpoint`, `maximumBaseSetpoint`, `incrementBaseSetpoint`). Zones without a heating curve typically return HTTP 404.
+
+## POST `/climate-zones/{climate_zone_id}/heating-curve`
+Write both heating curve parameters together.
+
+Request:
+```json
+{
+  "slope": 1.2,
+  "baseSetpoint": 20.0
+}
+```
+
+## POST `/appliances/{appliance_id}/preheat`
+Update preheat for all climate zones on an appliance together.
+
+Request:
+```json
+{
+  "climateZones": [
+    { "climateZoneId": "<climate zone uuid>", "preHeatEnabled": true }
+  ]
+}
 ```
 
 ## GET `/hot-water-zones/{hot_water_zone_id}/time-programs/{time_program_id}`

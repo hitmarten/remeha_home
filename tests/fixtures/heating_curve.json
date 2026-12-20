@@ -1,0 +1,10 @@
+{
+  "slope": 1.2,
+  "minimumSlope": 0.2,
+  "maximumSlope": 3.0,
+  "incrementSlope": 0.1,
+  "baseSetpoint": 20.0,
+  "minimumBaseSetpoint": 10.0,
+  "maximumBaseSetpoint": 30.0,
+  "incrementBaseSetpoint": 0.5
+}

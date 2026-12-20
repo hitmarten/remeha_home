@@ -24,6 +24,9 @@ You can simply log in using the credentials that you would use in the respective
     - The active clock program with its [weekly schedule](#weekly-schedules)
     - The mode reported by Remeha, which distinguishes a temporary override (`TemporaryOverride`) from the schedule (`Scheduling`). The climate entity shows both as Auto.
     - Switch to control fireplace mode
+    - Preheat switch (configuration), if the appliance reports `capabilityPreHeat` and the zone reports `preHeat.enabled`
+    - Heating curve slope and base setpoint numbers (configuration), if the zone supports them and Remeha reports both values and all limits
+    - Heating activity temperature numbers (configuration), if Remeha reports valid heating activity temperatures. Each number uses the activity's own limits and step (`setPointMin`, `setPointMax`, `increment`); a limit the activity leaves out comes from the zone, and the step defaults to 0.5 °C
 - Each hot water zone exposes:
     - The water temperature, if the appliance measures it
     - A [water heater](https://www.home-assistant.io/integrations/water_heater/) with Schedule, Comfort and Eco modes, if the zone reports its controls. The target temperature belongs to the active setpoint, Comfort or Eco, and changing it keeps the current mode. A combi has no Eco setpoint and always uses its Comfort temperature.

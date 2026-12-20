@@ -77,6 +77,24 @@
         },
         "energy_history_failed": {
             "message": "Kan de energiegeschiedenis niet ophalen bij Remeha Home."
+        },
+        "heating_curve_unavailable": {
+            "message": "De stooklijn kan nu niet worden gewijzigd omdat Remeha de waarden of grenzen niet heeft doorgegeven."
+        },
+        "heating_curve_out_of_range": {
+            "message": "Kies een stooklijnwaarde tussen {min_value} en {max_value}."
+        },
+        "activities_unavailable": {
+            "message": "De activiteitstemperaturen kunnen nu niet worden gewijzigd omdat Remeha niet alle waarden of grenzen heeft doorgegeven."
+        },
+        "activity_temperature_out_of_range": {
+            "message": "Kies een temperatuur tussen {min_temp} °C en {max_temp} °C."
+        },
+        "preheat_unavailable": {
+            "message": "Voorverwarmen kan nu niet worden gewijzigd omdat Remeha niet voor elke klimaatzone de instelling heeft doorgegeven."
+        },
+        "value_not_multiple_of_step": {
+            "message": "Kies een waarde in stappen van {step}."
         }
     },
     "services": {

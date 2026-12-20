@@ -81,6 +81,24 @@
         },
         "energy_history_failed": {
             "message": "Could not retrieve energy history from Remeha Home."
+        },
+        "heating_curve_unavailable": {
+            "message": "The heating curve can't be changed right now because Remeha didn't report its values or limits."
+        },
+        "heating_curve_out_of_range": {
+            "message": "Choose a heating curve value between {min_value} and {max_value}."
+        },
+        "activities_unavailable": {
+            "message": "Activity temperatures can't be changed right now because Remeha didn't report all values or limits."
+        },
+        "activity_temperature_out_of_range": {
+            "message": "Choose a temperature between {min_temp} °C and {max_temp} °C."
+        },
+        "preheat_unavailable": {
+            "message": "Preheat can't be changed right now because Remeha didn't report every climate zone's preheat setting."
+        },
+        "value_not_multiple_of_step": {
+            "message": "Choose a value aligned with steps of {step}."
         }
     },
     "services": {
