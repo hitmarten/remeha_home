@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import date
+from enum import IntFlag
 import logging
 
 from aiohttp import ClientResponseError
@@ -37,6 +38,12 @@ from .coordinator import RemehaHomeUpdateCoordinator
 from .holiday import is_holiday_active, parse_holiday_date
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class HolidaySensorFeature(IntFlag):
+    """Tell the Holiday Mode sensor apart from others when an action targets a device."""
+
+    SCHEDULE = 1
 
 
 async def async_setup_entry(
@@ -115,11 +122,13 @@ async def async_setup_entry(
             vol.Required("end_date"): cv.date,
         },
         "async_set_holiday_mode",
+        required_features=[HolidaySensorFeature.SCHEDULE],
     )
     platform.async_register_entity_service(
         "cancel_holiday_mode",
         {},
         "async_cancel_holiday_mode",
+        required_features=[HolidaySensorFeature.SCHEDULE],
     )
 
 
@@ -163,6 +172,7 @@ class RemehaHomeHolidayModeBinarySensor(CoordinatorEntity, BinarySensorEntity):
 
     _attr_has_entity_name = True
     _attr_icon = "mdi:bag-suitcase"
+    _attr_supported_features = HolidaySensorFeature.SCHEDULE
 
     def __init__(
         self,
@@ -215,54 +225,38 @@ class RemehaHomeHolidayModeBinarySensor(CoordinatorEntity, BinarySensorEntity):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="holiday_invalid_range"
             )
-        if end_date <= dt_util.now().date():
+        # The holiday ends at midnight UTC, whatever the local date is.
+        if end_date <= dt_util.utcnow().date():
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="holiday_end_in_past"
             )
-        try:
-            await self.api.async_set_holiday_schedule(
-                self.appliance_id, start_date, end_date
-            )
-        except ConfigEntryAuthFailed:
-            self.entry.async_start_reauth(self.hass)
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="holiday_request_failed"
-            ) from None
-        except ClientResponseError as err:
-            if err.status == 401:
-                self.entry.async_start_reauth(self.hass)
-            _LOGGER.warning("Holiday schedule request returned HTTP %s", err.status)
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="holiday_request_failed"
-            ) from None
-        except Exception:
-            _LOGGER.warning("Holiday schedule request failed")
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="holiday_request_failed"
-            ) from None
-        self.coordinator.record_holiday_dates_write(self.appliance_id, start_date, end_date)
-        await self.coordinator.async_request_refresh()
+        await self._async_write_dates(start_date, end_date)
 
     async def async_cancel_holiday_mode(self) -> None:
         """Cancel an active or scheduled holiday period."""
-        try:
-            await self.api.async_cancel_holiday_schedule(self.appliance_id)
-        except ConfigEntryAuthFailed:
-            self.entry.async_start_reauth(self.hass)
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="holiday_request_failed"
-            ) from None
-        except ClientResponseError as err:
-            if err.status == 401:
-                self.entry.async_start_reauth(self.hass)
-            _LOGGER.warning("Holiday cancel request returned HTTP %s", err.status)
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="holiday_request_failed"
-            ) from None
-        except Exception:
-            _LOGGER.warning("Holiday cancel request failed")
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="holiday_request_failed"
-            ) from None
-        self.coordinator.record_holiday_dates_write(self.appliance_id, None, None)
+        await self._async_write_dates(None, None)
+
+    async def _async_write_dates(self, start_date: date | None, end_date: date | None) -> None:
+        """Send the holiday dates, or cancel the holiday without them."""
+        # Overlapping actions must record their dates in the order they were sent.
+        async with self.coordinator.holiday_locks[self.appliance_id]:
+            try:
+                if start_date is None or end_date is None:
+                    await self.api.async_cancel_holiday_schedule(self.appliance_id)
+                else:
+                    await self.api.async_set_holiday_schedule(
+                        self.appliance_id, start_date, end_date
+                    )
+            except Exception as err:
+                status = err.status if isinstance(err, ClientResponseError) else None
+                if status == 401 or isinstance(err, ConfigEntryAuthFailed):
+                    self.entry.async_start_reauth(self.hass)
+                if status is not None:
+                    _LOGGER.warning("Holiday schedule request returned HTTP %s", status)
+                else:
+                    _LOGGER.warning("Holiday schedule request failed")
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="holiday_request_failed"
+                ) from None
+            self.coordinator.record_holiday_dates_write(self.appliance_id, start_date, end_date)
         await self.coordinator.async_request_refresh()

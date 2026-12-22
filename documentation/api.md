@@ -258,7 +258,7 @@ Request:
 ```
 
 ## POST `/appliances/{appliance_id}/holidayschedule`
-Schedule or cancel a whole-day holiday period on an appliance. The API keeps whole days only, and `holidayModeEndTime` is the return day (the holiday ends at midnight UTC before that date).
+Schedule or cancel a whole-day holiday period on an appliance. The API keeps whole days only, and `holidayModeEndTime` is the return day (the holiday ends at midnight UTC at the start of that date).
 
 Request (schedule):
 ```json

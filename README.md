@@ -74,12 +74,13 @@ The climate entity's `override_end_time` attribute shows the end time reported b
 ### Holiday mode
 The appliance's **Holiday Mode** binary sensor is on while a holiday is active and exposes `start_date` and `end_date` attributes (empty when unset). Use `remeha_home_hitmarten.set_holiday_mode` (with `start_date` and `end_date`) and `remeha_home_hitmarten.cancel_holiday_mode` targeting that sensor:
 
-- Remeha keeps whole days only, and `end_date` is your **return day** (the holiday ends at midnight UTC before that date). `end_date` must be after both `start_date` and today.
+- Remeha keeps whole days only, and `end_date` is your **return day**: the holiday ends at midnight UTC at the start of that date. `end_date` must be after both `start_date` and the current UTC date. A `start_date` in the past is accepted.
 - Scheduled dates update immediately while the sensor's active state follows the appliance's next poll.
 - When a holiday starts while Home Assistant is running, the integration saves pre-holiday zone modes persistently across restarts (`TemporaryOverride` and `Boost` save as plain `Scheduling` / `schedule`; zones already in `FrostProtection` / `Off` are skipped).
-- When the holiday ends (naturally or by cancellation in Home Assistant or the Remeha Home app), affected zones still in `FrostProtection` or `Off` are restored — and scheduled climate zones are sent `Scheduling` once more in case the frost-protection setpoint lingers.
-- Modes changed in the Remeha Home app are preserved. Explicit mode, override, preset, or temperature commands from Home Assistant exclude only that zone from pending recovery and persist the exclusion across restarts.
-- Failed restorations retry up to **3 times**, 15 seconds apart, before logging a warning and stopping.
+- When the holiday ends (naturally or by cancellation in Home Assistant or the Remeha Home app), affected zones still in `FrostProtection` or `Off` are restored. Scheduled climate zones are sent their clock program once more in case the frost-protection setpoint lingers.
+- Another mode or clock program selected in the Remeha Home app is preserved.
+- A mode, override, preset, or thermostat temperature command from Home Assistant excludes only that zone from recovery, also across restarts. A command that fails, or `water_heater.set_temperature` without `operation_mode`, does not exclude the zone.
+- The integration checks the result after 15 seconds and sends each mode at most **3 times** before logging a warning and stopping. While the cloud is unavailable or you need to sign in again, it keeps the saved modes and continues afterwards.
 
 ### Daily energy readings
 The integration checks energy every 15 minutes using Home Assistant's local date. A counter stays unknown until its first reading. If data is incomplete or Remeha corrects a total downward, the sensor keeps the highest confirmed value for that day. This prevents a false meter reset, but the displayed total can exceed the corrected value.

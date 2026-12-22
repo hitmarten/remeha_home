@@ -243,7 +243,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     holiday_restorer = HolidayModeRestorer(hass, entry, coordinator, api)
     await holiday_restorer.async_load()
-    coordinator.on_holiday_zone_command = holiday_restorer.async_preserve_zone
+    coordinator.on_holiday_zone_command = holiday_restorer.zone_command
 
     await coordinator.async_config_entry_first_refresh()
     entry.async_on_unload(holiday_restorer.handle_unload)

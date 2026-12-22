@@ -100,7 +100,7 @@
             "message": "De einddatum van de vakantie moet na de begindatum liggen."
         },
         "holiday_end_in_past": {
-            "message": "De einddatum van de vakantie moet na vandaag liggen."
+            "message": "De einddatum van de vakantie moet na de huidige datum in UTC liggen."
         },
         "holiday_request_failed": {
             "message": "Kan de vakantieperiode niet bijwerken bij Remeha Home."
@@ -149,7 +149,7 @@
                 },
                 "end_date": {
                     "name": "Einddatum",
-                    "description": "Dag van terugkomst (de vakantie eindigt om middernacht UTC vóór deze datum)."
+                    "description": "Dag van terugkomst (de vakantie eindigt om middernacht UTC aan het begin van deze datum)."
                 }
             }
         },

@@ -104,7 +104,7 @@
             "message": "The holiday end date must be after the start date."
         },
         "holiday_end_in_past": {
-            "message": "The holiday end date must be after today."
+            "message": "The holiday end date must be after today's date in UTC."
         },
         "holiday_request_failed": {
             "message": "Could not update the holiday schedule in Remeha Home."
@@ -153,7 +153,7 @@
                 },
                 "end_date": {
                     "name": "End date",
-                    "description": "Return day (the holiday ends at midnight UTC before this date)."
+                    "description": "Return day (the holiday ends at midnight UTC at the start of this date)."
                 }
             }
         },

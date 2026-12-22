@@ -3,7 +3,7 @@
 import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from json import JSONDecodeError
@@ -37,6 +37,7 @@ from .energy import (
     producer_sensor_keys,
     valid_calorific_value,
 )
+from .holiday import parse_holiday_date
 from .schedule import heating_activities, hot_water_activities, week_schedule
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,19 +46,18 @@ CONSUMPTION_INTERVAL_SECONDS = 15 * 60
 SCHEDULE_INTERVAL_SECONDS = 15 * 60
 SCHEDULE_TIMEOUT_SECONDS = 10
 PREHEAT_SETTLE_SECONDS = 2 * 60
+HOLIDAY_SETTLE_SECONDS = 2 * 60
 ROLLOVER_HOUR = 6
 FAILURE_LIMIT = 3
 _UNSUPPORTED_CURVE_STATUSES = frozenset({404, 405, 501})
 
 
-def _iso_date_or_none(raw: object) -> str | None:
-    """Return an ISO date for non-empty non-year-1 timestamps."""
-    if not isinstance(raw, str) or not raw:
-        return None
-    parsed = dt_util.parse_datetime(raw)
-    if parsed is None or parsed.year == 1:
-        return None
-    return parsed.date().isoformat()
+def _holiday_times(start_iso: str | None, end_iso: str | None) -> dict[str, str]:
+    """Return dashboard timestamps for holiday dates, using year 1 for unset dates."""
+    return {
+        "startTime": f"{start_iso or '0001-01-01'}T00:00:00Z",
+        "endTime": f"{end_iso}T00:00:00Z" if end_iso else "0001-01-01T00:00:01Z",
+    }
 
 
 @contextmanager
@@ -234,11 +234,14 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self.on_producer_ids_changed: (
             Callable[[dict[str, dict[str, str]]], Awaitable[bool]] | None
         ) = None
-        self.on_holiday_zone_command: Callable[[str], Awaitable[None]] | None = None
+        self.on_holiday_zone_command: (
+            Callable[[str], AbstractAsyncContextManager[None]] | None
+        ) = None
         self.hot_water_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.heating_curve_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.activity_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.preheat_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.holiday_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._energy: dict[str, _EnergyState] = {}
         self._schedules: dict[str, _ScheduleState] = {}
         self._activities: dict[str, _ZoneActivities] = defaultdict(_ZoneActivities)
@@ -408,9 +411,9 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         start_iso, end_iso, written_at, written_seq = written
         raw = appliance.get("holidaySchedule")
         schedule = dict(raw) if isinstance(raw, dict) else {}
-        reported_start = _iso_date_or_none(schedule.get("startTime"))
-        reported_end = _iso_date_or_none(schedule.get("endTime"))
-        settling = monotonic() - written_at < PREHEAT_SETTLE_SECONDS
+        reported_start = parse_holiday_date(schedule.get("startTime"))
+        reported_end = parse_holiday_date(schedule.get("endTime"))
+        settling = monotonic() - written_at < HOLIDAY_SETTLE_SECONDS
         if (
             reported_start == start_iso
             and reported_end == end_iso
@@ -418,8 +421,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         ) or not settling:
             del self._holiday_dates_written[appliance_id]
             return
-        schedule["startTime"] = f"{start_iso}T00:00:00Z" if start_iso else "0001-01-01T00:00:00Z"
-        schedule["endTime"] = f"{end_iso}T00:00:00Z" if end_iso else "0001-01-01T00:00:00Z"
+        schedule.update(_holiday_times(start_iso, end_iso))
         appliance["holidaySchedule"] = schedule
 
     async def _async_poll_and_prepare_data(self):
@@ -837,19 +839,15 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         if isinstance(appliance, dict):
             raw = appliance.get("holidaySchedule")
             schedule = dict(raw) if isinstance(raw, dict) else {}
-            schedule["startTime"] = (
-                f"{start_iso}T00:00:00Z" if start_iso else "0001-01-01T00:00:00Z"
-            )
-            schedule["endTime"] = (
-                f"{end_iso}T00:00:00Z" if end_iso else "0001-01-01T00:00:00Z"
-            )
+            schedule.update(_holiday_times(start_iso, end_iso))
             appliance["holidaySchedule"] = schedule
         self.async_update_listeners()
 
-    async def async_preserve_holiday_zone(self, zone_id: str) -> None:
-        """Give an explicit Home Assistant command priority over holiday recovery."""
-        if self.on_holiday_zone_command is not None:
-            await self.on_holiday_zone_command(zone_id)
+    def holiday_zone_command(self, zone_id: str) -> AbstractAsyncContextManager[None]:
+        """Wrap a mode command so that, once accepted, it replaces holiday recovery."""
+        if self.on_holiday_zone_command is None:
+            return nullcontext()
+        return self.on_holiday_zone_command(zone_id)
 
     def get_schedule(self, zone_id: str, program: int | None) -> dict[str, list[dict]] | None:
         """Return the week of a zone's program, or None if that program was not read."""
