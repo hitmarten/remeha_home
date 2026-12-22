@@ -33,3 +33,22 @@ get_energy_history:
       required: false
       selector:
         date:
+set_holiday_mode:
+  target:
+    entity:
+      integration: remeha_home_hitmarten
+      domain: binary_sensor
+  fields:
+    start_date:
+      required: true
+      selector:
+        date:
+    end_date:
+      required: true
+      selector:
+        date:
+cancel_holiday_mode:
+  target:
+    entity:
+      integration: remeha_home_hitmarten
+      domain: binary_sensor

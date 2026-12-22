@@ -248,24 +248,27 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
                         "maximum": str(self.max_temp),
                     },
                 )
-            await self.api.async_set_temporary_override(
-                self.climate_zone_id, temperature, dt_util.utcnow() + duration
-            )
+            async with self.coordinator.holiday_zone_command(self.climate_zone_id):
+                await self.api.async_set_temporary_override(
+                    self.climate_zone_id, temperature, dt_util.utcnow() + duration
+                )
             await self.coordinator.async_request_refresh()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set new target temperature."""
-        if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
-            _LOGGER.debug("Setting temperature to %f", temperature)
+        if (temperature := kwargs.get(ATTR_TEMPERATURE)) is None:
+            return
+        _LOGGER.debug("Setting temperature to %f", temperature)
+        # Wait for pending mode changes: the mode decides what the temperature means.
+        async with self._mode_lock:
             if self.hvac_mode == HVACMode.AUTO:
-                await self.api.async_set_temporary_override(
-                    self.climate_zone_id, temperature
-                )
+                write = self.api.async_set_temporary_override
             elif self.hvac_mode in (HVACMode.HEAT, HVACMode.HEAT_COOL):
-                await self.api.async_set_manual(self.climate_zone_id, temperature)
-            elif self.hvac_mode == HVACMode.OFF:
+                write = self.api.async_set_manual
+            else:
                 return
-
+            async with self.coordinator.holiday_zone_command(self.climate_zone_id):
+                await write(self.climate_zone_id, temperature)
             await self.coordinator.async_request_refresh()
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
@@ -280,25 +283,26 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         if hvac_mode not in self.hvac_modes:
             raise NotImplementedError()
 
-        # A poll may replace this zone while the write is in flight.
-        zone = self._data
-        previous_mode = zone["zoneMode"]
-        zone["zoneMode"] = HVAC_MODE_TO_REMEHA_MODE[hvac_mode]
-        self.async_write_ha_state()
-
-        try:
-            if hvac_mode == HVACMode.AUTO:
-                await self.api.async_set_schedule(
-                    self.climate_zone_id, zone["activeHeatingClimateTimeProgramNumber"]
-                )
-            elif hvac_mode in (HVACMode.HEAT, HVACMode.HEAT_COOL):
-                await self.api.async_set_manual(self.climate_zone_id, zone["setPoint"])
-            elif hvac_mode == HVACMode.OFF:
-                await self.api.async_set_off(self.climate_zone_id)
-        except Exception:
-            zone["zoneMode"] = previous_mode
+        async with self.coordinator.holiday_zone_command(self.climate_zone_id):
+            # A poll may replace this zone while the write is in flight.
+            zone = self._data
+            previous_mode = zone["zoneMode"]
+            zone["zoneMode"] = HVAC_MODE_TO_REMEHA_MODE[hvac_mode]
             self.async_write_ha_state()
-            raise
+
+            try:
+                if hvac_mode == HVACMode.AUTO:
+                    await self.api.async_set_schedule(
+                        self.climate_zone_id, zone["activeHeatingClimateTimeProgramNumber"]
+                    )
+                elif hvac_mode in (HVACMode.HEAT, HVACMode.HEAT_COOL):
+                    await self.api.async_set_manual(self.climate_zone_id, zone["setPoint"])
+                elif hvac_mode == HVACMode.OFF:
+                    await self.api.async_set_off(self.climate_zone_id)
+            except Exception:
+                zone["zoneMode"] = previous_mode
+                self.async_write_ha_state()
+                raise
 
         await self.coordinator.async_request_refresh()
 
@@ -316,10 +320,12 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
 
         _LOGGER.debug("Setting preset mode to %s", preset_mode)
         async with self._mode_lock:
-            await self._async_set_program(PRESET_MODE_TO_PRESET_INDEX[preset_mode])
+            async with self.coordinator.holiday_zone_command(self.climate_zone_id):
+                await self._async_set_program(PRESET_MODE_TO_PRESET_INDEX[preset_mode])
+            await self.coordinator.async_request_refresh()
 
     async def _async_set_program(self, target_program: int) -> None:
-        """Activate a clock program while holding the zone's mode lock."""
+        """Activate a clock program while holding the zone's mode and holiday locks."""
         zone = self._data
         previous_mode = zone["zoneMode"]
         previous_program = zone["activeHeatingClimateTimeProgramNumber"]
@@ -352,5 +358,3 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
                 except Exception:
                     _LOGGER.warning("Could not refresh after a partial program change")
                 raise
-
-        await self.coordinator.async_request_refresh()

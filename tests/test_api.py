@@ -144,6 +144,28 @@ class ConfigurationWriteTest(IsolatedAsyncioTestCase):
                     ]
                 },
             )
+        with patch.object(api, "_async_api_request") as request:
+            await api.async_set_holiday_schedule(
+                "test-appliance", date(2026, 7, 1), date(2026, 7, 10)
+            )
+            request.assert_awaited_once_with(
+                "POST",
+                "/appliances/test-appliance/holidayschedule",
+                json={
+                    "holidayModeStartTime": "2026-07-01T00:00:00Z",
+                    "holidayModeEndTime": "2026-07-10T00:00:00Z",
+                },
+            )
+        with patch.object(api, "_async_api_request") as request:
+            await api.async_cancel_holiday_schedule("test-appliance")
+            request.assert_awaited_once_with(
+                "POST",
+                "/appliances/test-appliance/holidayschedule",
+                json={
+                    "holidayModeStartTime": "0001-01-01T00:00:00Z",
+                    "holidayModeEndTime": "0001-01-01T00:00:01Z",
+                },
+            )
 
 
 class APIErrorTest(IsolatedAsyncioTestCase):

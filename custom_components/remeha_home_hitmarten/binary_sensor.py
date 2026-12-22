@@ -1,36 +1,57 @@
 """Platform for binary sensor integration."""
 
 from __future__ import annotations
-import logging
-from collections.abc import Callable
 
+from collections.abc import Callable
+from datetime import date
+from enum import IntFlag
+import logging
+
+from aiohttp import ClientResponseError
+import voluptuous as vol
 
 from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
     BinarySensorEntityDescription,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    HomeAssistantError,
+    ServiceValidationError,
+)
+from homeassistant.helpers import config_validation as cv, entity_platform
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
+from .api import RemehaHomeAPI
 from .const import (
     APPLIANCE_BINARY_SENSOR_TYPES,
-    DOMAIN,
     CLIMATE_ZONE_BINARY_SENSOR_TYPES,
+    DOMAIN,
     HOT_WATER_ZONE_BINARY_SENSOR_TYPES,
 )
 from .coordinator import RemehaHomeUpdateCoordinator
+from .holiday import is_holiday_active, parse_holiday_date
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class HolidaySensorFeature(IntFlag):
+    """Tell the Holiday Mode sensor apart from others when an action targets a device."""
+
+    SCHEDULE = 1
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up the Remeha Home sensor entities from a config entry."""
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    """Set up the Remeha Home binary sensor entities from a config entry."""
+    api: RemehaHomeAPI = hass.data[DOMAIN][entry.entry_id]["api"]
+    coordinator: RemehaHomeUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
 
     entities = []
     for appliance in coordinator.data["appliances"]:
@@ -75,6 +96,41 @@ async def async_setup_entry(
 
     async_add_entities(entities)
 
+    added_holiday: set[str] = set()
+
+    @callback
+    def _add_holiday_sensors() -> None:
+        new_entities = []
+        for appliance in (coordinator.data or {}).get("appliances", []):
+            appliance_id = appliance["applianceId"]
+            if appliance_id not in added_holiday and is_holiday_active(appliance) is not None:
+                added_holiday.add(appliance_id)
+                new_entities.append(
+                    RemehaHomeHolidayModeBinarySensor(api, coordinator, entry, appliance_id)
+                )
+        if new_entities:
+            async_add_entities(new_entities)
+
+    _add_holiday_sensors()
+    entry.async_on_unload(coordinator.async_add_listener(_add_holiday_sensors))
+
+    platform = entity_platform.async_get_current_platform()
+    platform.async_register_entity_service(
+        "set_holiday_mode",
+        {
+            vol.Required("start_date"): cv.date,
+            vol.Required("end_date"): cv.date,
+        },
+        "async_set_holiday_mode",
+        required_features=[HolidaySensorFeature.SCHEDULE],
+    )
+    platform.async_register_entity_service(
+        "cancel_holiday_mode",
+        {},
+        "async_cancel_holiday_mode",
+        required_features=[HolidaySensorFeature.SCHEDULE],
+    )
+
 
 class RemehaHomeBinarySensor(CoordinatorEntity, BinarySensorEntity):
     """Representation of a binary sensor."""
@@ -109,3 +165,98 @@ class RemehaHomeBinarySensor(CoordinatorEntity, BinarySensorEntity):
     def device_info(self) -> DeviceInfo:
         """Return device info for this device."""
         return self.coordinator.get_device_info(self.item_id)
+
+
+class RemehaHomeHolidayModeBinarySensor(CoordinatorEntity, BinarySensorEntity):
+    """Expose appliance holiday status and scheduling/cancellation actions."""
+
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:bag-suitcase"
+    _attr_supported_features = HolidaySensorFeature.SCHEDULE
+
+    def __init__(
+        self,
+        api: RemehaHomeAPI,
+        coordinator: RemehaHomeUpdateCoordinator,
+        entry: ConfigEntry,
+        appliance_id: str,
+    ) -> None:
+        """Create a holiday mode binary sensor for an appliance."""
+        super().__init__(coordinator)
+        self.api = api
+        self.entry = entry
+        self.appliance_id = appliance_id
+        self._attr_unique_id = f"{DOMAIN}_{appliance_id}_holiday_mode"
+        self._attr_name = "Holiday Mode"
+
+    @property
+    def _appliance(self) -> dict:
+        return self.coordinator.get_by_id(self.appliance_id) or {}
+
+    @property
+    def available(self) -> bool:
+        """Require a boolean holiday active state from the appliance."""
+        return super().available and is_holiday_active(self._appliance) is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether holiday mode is currently active."""
+        return is_holiday_active(self._appliance)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | None]:
+        """Expose scheduled start and return dates, or None when unset."""
+        schedule = self._appliance.get("holidaySchedule")
+        if not isinstance(schedule, dict):
+            return {"start_date": None, "end_date": None}
+        return {
+            "start_date": parse_holiday_date(schedule.get("startTime")),
+            "end_date": parse_holiday_date(schedule.get("endTime")),
+        }
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Link to the parent appliance device."""
+        return self.coordinator.get_device_info(self.appliance_id)
+
+    async def async_set_holiday_mode(self, start_date: date, end_date: date) -> None:
+        """Schedule a whole-day holiday period (end_date is the return day)."""
+        if end_date <= start_date:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="holiday_invalid_range"
+            )
+        # The holiday ends at midnight UTC, whatever the local date is.
+        if end_date <= dt_util.utcnow().date():
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="holiday_end_in_past"
+            )
+        await self._async_write_dates(start_date, end_date)
+
+    async def async_cancel_holiday_mode(self) -> None:
+        """Cancel an active or scheduled holiday period."""
+        await self._async_write_dates(None, None)
+
+    async def _async_write_dates(self, start_date: date | None, end_date: date | None) -> None:
+        """Send the holiday dates, or cancel the holiday without them."""
+        # Overlapping actions must record their dates in the order they were sent.
+        async with self.coordinator.holiday_locks[self.appliance_id]:
+            try:
+                if start_date is None or end_date is None:
+                    await self.api.async_cancel_holiday_schedule(self.appliance_id)
+                else:
+                    await self.api.async_set_holiday_schedule(
+                        self.appliance_id, start_date, end_date
+                    )
+            except Exception as err:
+                status = err.status if isinstance(err, ClientResponseError) else None
+                if status == 401 or isinstance(err, ConfigEntryAuthFailed):
+                    self.entry.async_start_reauth(self.hass)
+                if status is not None:
+                    _LOGGER.warning("Holiday schedule request returned HTTP %s", status)
+                else:
+                    _LOGGER.warning("Holiday schedule request failed")
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="holiday_request_failed"
+                ) from None
+            self.coordinator.record_holiday_dates_write(self.appliance_id, start_date, end_date)
+        await self.coordinator.async_request_refresh()

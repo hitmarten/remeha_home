@@ -95,6 +95,15 @@
         },
         "value_not_multiple_of_step": {
             "message": "Choisissez une valeur alignée sur des paliers de {step}."
+        },
+        "holiday_invalid_range": {
+            "message": "La date de fin de vacances doit être postérieure à la date de début."
+        },
+        "holiday_end_in_past": {
+            "message": "La date de fin de vacances doit être postérieure à la date du jour en UTC."
+        },
+        "holiday_request_failed": {
+            "message": "Impossible de mettre à jour la période de vacances dans Remeha Home."
         }
     },
     "services": {
@@ -129,6 +138,24 @@
                     "description": "Dernière date locale à inclure. Les dates postérieures au dernier jour complet y sont ramenées."
                 }
             }
+        },
+        "set_holiday_mode": {
+            "name": "Définir le mode vacances",
+            "description": "Planifie une période de vacances par journées complètes sur l'appareil. La date de fin est le jour de retour.",
+            "fields": {
+                "start_date": {
+                    "name": "Date de début",
+                    "description": "Premier jour des vacances."
+                },
+                "end_date": {
+                    "name": "Date de fin",
+                    "description": "Jour de retour (les vacances se terminent à minuit UTC au début de cette date)."
+                }
+            }
+        },
+        "cancel_holiday_mode": {
+            "name": "Annuler le mode vacances",
+            "description": "Arrête une période de vacances active ou supprime une période planifiée."
         }
     }
 }

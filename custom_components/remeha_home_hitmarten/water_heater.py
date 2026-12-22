@@ -164,10 +164,13 @@ class RemehaHomeWaterHeaterEntity(CoordinatorEntity, WaterHeaterEntity):
                 },
             )
         remeha_mode, endpoint = OPERATION_TO_REMEHA_MODE[operation_mode]
-        await self._async_write(
-            {"dhwZoneMode": remeha_mode},
-            self.api.async_set_hot_water_mode(self.hot_water_zone_id, endpoint),
-        )
+        async with self.coordinator.holiday_zone_command(self.hot_water_zone_id):
+            await self._async_write(
+                {"dhwZoneMode": remeha_mode},
+                self.api.async_set_hot_water_mode(self.hot_water_zone_id, endpoint),
+            )
+        # Skip the refresh cooldown: the next command may depend on targetSetpoint.
+        await self.coordinator.async_refresh()
         return remeha_mode
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
@@ -198,6 +201,7 @@ class RemehaHomeWaterHeaterEntity(CoordinatorEntity, WaterHeaterEntity):
                     self.hot_water_zone_id, activity, temperature
                 ),
             )
+            await self.coordinator.async_refresh()
 
     async def _async_write(self, changes: dict, request: Awaitable[None]) -> None:
         """Show changes while sending them, restoring the zone if they are rejected."""
@@ -213,6 +217,3 @@ class RemehaHomeWaterHeaterEntity(CoordinatorEntity, WaterHeaterEntity):
             zone.update(previous)
             self.async_write_ha_state()
             raise
-
-        # Skip the refresh cooldown: the next command may depend on targetSetpoint.
-        await self.coordinator.async_refresh()

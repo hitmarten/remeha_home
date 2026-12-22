@@ -95,6 +95,15 @@
         },
         "value_not_multiple_of_step": {
             "message": "Kies een waarde in stappen van {step}."
+        },
+        "holiday_invalid_range": {
+            "message": "De einddatum van de vakantie moet na de begindatum liggen."
+        },
+        "holiday_end_in_past": {
+            "message": "De einddatum van de vakantie moet na de huidige datum in UTC liggen."
+        },
+        "holiday_request_failed": {
+            "message": "Kan de vakantieperiode niet bijwerken bij Remeha Home."
         }
     },
     "services": {
@@ -129,6 +138,24 @@
                     "description": "Laatste lokale kalenderdatum om op te nemen. Latere datums worden ingekort tot de laatste voltooide dag."
                 }
             }
+        },
+        "set_holiday_mode": {
+            "name": "Vakantiemodus instellen",
+            "description": "Plan een vakantieperiode in hele dagen op het toestel. De einddatum is de dag van terugkomst.",
+            "fields": {
+                "start_date": {
+                    "name": "Begindatum",
+                    "description": "Eerste dag van de vakantie."
+                },
+                "end_date": {
+                    "name": "Einddatum",
+                    "description": "Dag van terugkomst (de vakantie eindigt om middernacht UTC aan het begin van deze datum)."
+                }
+            }
+        },
+        "cancel_holiday_mode": {
+            "name": "Vakantiemodus annuleren",
+            "description": "Stop een actieve vakantie of verwijder een geplande vakantie."
         }
     }
 }

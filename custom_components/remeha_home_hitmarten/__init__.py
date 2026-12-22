@@ -35,6 +35,11 @@ from .const import (
 )
 from .coordinator import RemehaHomeUpdateCoordinator
 from .energy import build_energy_history
+from .holiday import (
+    STORAGE_VERSION as HOLIDAY_STORAGE_VERSION,
+    HolidayModeRestorer,
+    storage_key as holiday_storage_key,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -236,7 +241,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     coordinator.on_producer_ids_changed = _async_save_producer_ids
 
+    holiday_restorer = HolidayModeRestorer(hass, entry, coordinator, api)
+    await holiday_restorer.async_load()
+    coordinator.on_holiday_zone_command = holiday_restorer.zone_command
+
     await coordinator.async_config_entry_first_refresh()
+    entry.async_on_unload(holiday_restorer.handle_unload)
+    entry.async_on_unload(
+        coordinator.async_add_listener(holiday_restorer.handle_coordinator_update)
+    )
+    # Capture initial state from the first refresh (before listeners were attached).
+    holiday_restorer.handle_coordinator_update()
 
     hass.data[DOMAIN][entry.entry_id] = {
         "api": api,
@@ -257,10 +272,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Remove persisted heat-source IDs when deleting the config entry."""
+    """Remove persisted state when deleting the config entry."""
     await Store(
         hass,
         PRODUCER_STORAGE_VERSION,
         _producer_storage_key(entry),
+        atomic_writes=True,
+    ).async_remove()
+    await Store(
+        hass,
+        HOLIDAY_STORAGE_VERSION,
+        holiday_storage_key(entry),
         atomic_writes=True,
     ).async_remove()

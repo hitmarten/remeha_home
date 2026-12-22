@@ -3,7 +3,7 @@
 import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from json import JSONDecodeError
@@ -37,6 +37,7 @@ from .energy import (
     producer_sensor_keys,
     valid_calorific_value,
 )
+from .holiday import parse_holiday_date
 from .schedule import heating_activities, hot_water_activities, week_schedule
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,9 +46,18 @@ CONSUMPTION_INTERVAL_SECONDS = 15 * 60
 SCHEDULE_INTERVAL_SECONDS = 15 * 60
 SCHEDULE_TIMEOUT_SECONDS = 10
 PREHEAT_SETTLE_SECONDS = 2 * 60
+HOLIDAY_SETTLE_SECONDS = 2 * 60
 ROLLOVER_HOUR = 6
 FAILURE_LIMIT = 3
 _UNSUPPORTED_CURVE_STATUSES = frozenset({404, 405, 501})
+
+
+def _holiday_times(start_iso: str | None, end_iso: str | None) -> dict[str, str]:
+    """Return dashboard timestamps for holiday dates, using year 1 for unset dates."""
+    return {
+        "startTime": f"{start_iso or '0001-01-01'}T00:00:00Z",
+        "endTime": f"{end_iso}T00:00:00Z" if end_iso else "0001-01-01T00:00:01Z",
+    }
 
 
 @contextmanager
@@ -224,16 +234,22 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         self.on_producer_ids_changed: (
             Callable[[dict[str, dict[str, str]]], Awaitable[bool]] | None
         ) = None
+        self.on_holiday_zone_command: (
+            Callable[[str], AbstractAsyncContextManager[None]] | None
+        ) = None
         self.hot_water_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.heating_curve_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.activity_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.preheat_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.holiday_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._energy: dict[str, _EnergyState] = {}
         self._schedules: dict[str, _ScheduleState] = {}
         self._activities: dict[str, _ZoneActivities] = defaultdict(_ZoneActivities)
         self._heating_curves: dict[str, _HeatingCurveState] = defaultdict(_HeatingCurveState)
         self._preheat_written: dict[str, tuple[bool, float, int]] = {}
         self._preheat_write_seq = 0
+        self._holiday_dates_written: dict[str, tuple[str | None, str | None, float, int]] = {}
+        self._holiday_write_seq = 0
         self._consecutive_failures = 0
 
     async def _async_update_data(self):
@@ -386,9 +402,32 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
         preheat["enabled"] = enabled
         climate_zone["preHeat"] = preheat
 
+    def _apply_holiday_dates_overlay(self, appliance: dict, poll_started_seq: int) -> None:
+        """Keep recently written holiday dates until the dashboard catches up or expires."""
+        appliance_id = appliance["applianceId"]
+        written = self._holiday_dates_written.get(appliance_id)
+        if written is None:
+            return
+        start_iso, end_iso, written_at, written_seq = written
+        raw = appliance.get("holidaySchedule")
+        schedule = dict(raw) if isinstance(raw, dict) else {}
+        reported_start = parse_holiday_date(schedule.get("startTime"))
+        reported_end = parse_holiday_date(schedule.get("endTime"))
+        settling = monotonic() - written_at < HOLIDAY_SETTLE_SECONDS
+        if (
+            reported_start == start_iso
+            and reported_end == end_iso
+            and poll_started_seq >= written_seq
+        ) or not settling:
+            del self._holiday_dates_written[appliance_id]
+            return
+        schedule.update(_holiday_times(start_iso, end_iso))
+        appliance["holidaySchedule"] = schedule
+
     async def _async_poll_and_prepare_data(self):
         """Prepare all required data before optional reads and publishing the snapshot."""
         poll_started_seq = self._preheat_write_seq
+        holiday_started_seq = self._holiday_write_seq
         dashboard = await self.api.async_get_dashboard()
         appliances = [{**appliance} for appliance in dashboard["appliances"]]
         _LOGGER.debug("Dashboard appliance count is %s", len(appliances))
@@ -476,6 +515,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
 
         # Wait for the complete snapshot and persistence before committing state.
         for appliance in appliances:
+            self._apply_holiday_dates_overlay(appliance, holiday_started_seq)
             for climate_zone in appliance["climateZones"]:
                 self._apply_preheat_overlay(climate_zone, poll_started_seq)
         device_info = self.device_info.copy()
@@ -781,6 +821,33 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                 preheat["enabled"] = enabled
                 zone["preHeat"] = preheat
         self.async_update_listeners()
+
+    def record_holiday_dates_write(
+        self, appliance_id: str, start_date: date | None, end_date: date | None
+    ) -> None:
+        """Retain recently written holiday dates while the cloud updates."""
+        start_iso = start_date.isoformat() if start_date is not None else None
+        end_iso = end_date.isoformat() if end_date is not None else None
+        self._holiday_write_seq += 1
+        self._holiday_dates_written[appliance_id] = (
+            start_iso,
+            end_iso,
+            monotonic(),
+            self._holiday_write_seq,
+        )
+        appliance = self.items.get(appliance_id)
+        if isinstance(appliance, dict):
+            raw = appliance.get("holidaySchedule")
+            schedule = dict(raw) if isinstance(raw, dict) else {}
+            schedule.update(_holiday_times(start_iso, end_iso))
+            appliance["holidaySchedule"] = schedule
+        self.async_update_listeners()
+
+    def holiday_zone_command(self, zone_id: str) -> AbstractAsyncContextManager[None]:
+        """Wrap a mode command so that, once accepted, it replaces holiday recovery."""
+        if self.on_holiday_zone_command is None:
+            return nullcontext()
+        return self.on_holiday_zone_command(zone_id)
 
     def get_schedule(self, zone_id: str, program: int | None) -> dict[str, list[dict]] | None:
         """Return the week of a zone's program, or None if that program was not read."""

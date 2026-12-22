@@ -28,6 +28,14 @@ API_ORIGIN = "https://api.bdrthermea.net"
 OAUTH_HOST = "remehalogin.bdrthermea.net"
 OAUTH_ORIGIN = f"https://{OAUTH_HOST}"
 
+HOLIDAY_START_KEY = "holidayModeStartTime"
+HOLIDAY_END_KEY = "holidayModeEndTime"
+# Remeha has no separate cancel endpoint and enforces start < end.
+HOLIDAY_CANCEL_BODY = {
+    HOLIDAY_START_KEY: "0001-01-01T00:00:00Z",
+    HOLIDAY_END_KEY: "0001-01-01T00:00:01Z",
+}
+
 
 @contextmanager
 def _safe_request_errors(origin: str):
@@ -197,6 +205,27 @@ class RemehaHomeAPI:
                     for zone_id, enabled in enabled_by_zone.items()
                 ]
             },
+        )
+
+    async def async_set_holiday_schedule(
+        self, appliance_id: str, start_date: datetime.date, end_date: datetime.date
+    ) -> None:
+        """Schedule a whole-day holiday period (end_date is the return day)."""
+        await self._async_api_request(
+            "POST",
+            f"/appliances/{appliance_id}/holidayschedule",
+            json={
+                HOLIDAY_START_KEY: f"{start_date.isoformat()}T00:00:00Z",
+                HOLIDAY_END_KEY: f"{end_date.isoformat()}T00:00:00Z",
+            },
+        )
+
+    async def async_cancel_holiday_schedule(self, appliance_id: str) -> None:
+        """Cancel an active or scheduled holiday period."""
+        await self._async_api_request(
+            "POST",
+            f"/appliances/{appliance_id}/holidayschedule",
+            json=HOLIDAY_CANCEL_BODY,
         )
 
     async def async_get_hot_water_time_program(
